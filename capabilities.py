@@ -1,0 +1,129 @@
+"""Trusted tool registration, permission enforcement, and per-task execution receipts.
+
+Tool metadata is supplied by application code, never by a model or MCP annotation.
+This is a host policy boundary, not an operating-system sandbox.
+"""
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from langchain_core.messages import ToolMessage
+
+
+class Effect(StrEnum):
+    COMPUTE = "compute"
+    WORKSPACE_READ = "workspace_read"
+    PROJECT_READ = "project_read"
+    FILE_WRITE = "file_write"
+    COMMAND = "command"
+    NETWORK = "network"
+    EXTERNAL_WRITE = "external_write"
+
+
+@dataclass(frozen=True)
+class Policy:
+    workspace_read: bool = True
+    project_read_roots: frozenset[str] = frozenset()
+
+    def permits(self, effect: Effect, root: str | None = None) -> bool:
+        if effect == Effect.COMPUTE:
+            return True
+        if effect == Effect.WORKSPACE_READ:
+            return self.workspace_read
+        if effect == Effect.PROJECT_READ and root:
+            resolved = str(Path(root).resolve()).casefold()
+            return any(str(Path(grant).resolve()).casefold() == resolved
+                       for grant in self.project_read_roots)
+        # No write, command, network, or submission grant exists in this release.
+        return False
+
+
+@dataclass
+class Budget:
+    max_tools: int = 5
+    max_models: int = 6
+    tools: int = 0
+    models: int = 0
+
+    def model_call(self):
+        if self.models >= self.max_models:
+            raise RuntimeError("Model-call budget exhausted")
+        self.models += 1
+
+
+@dataclass(frozen=True)
+class RegisteredTool:
+    tool: Any
+    effect: Effect
+    root: str | None = None
+
+
+@dataclass
+class Receipt:
+    call_id: str
+    name: str
+    effect: str
+    status: str
+    content: str
+    artifact: dict = field(default_factory=dict)
+    arguments: dict = field(default_factory=dict)
+
+    def message(self):
+        return ToolMessage(content=self.content, name=self.name, tool_call_id=self.call_id,
+                           status="success" if self.status == "succeeded" else "error",
+                           artifact=self.artifact)
+
+
+class ToolRegistry:
+    def __init__(self):
+        self._tools: dict[str, RegisteredTool] = {}
+        self.history: list[Receipt] = []
+
+    def register(self, tool, effect: Effect, root: str | None = None):
+        if tool.name in self._tools:
+            raise ValueError(f"Duplicate tool: {tool.name}")
+        if not isinstance(effect, Effect):
+            raise ValueError("A trusted effect classification is required")
+        if effect == Effect.PROJECT_READ and not root:
+            raise ValueError("Project tools require a root")
+        self._tools[tool.name] = RegisteredTool(tool, effect, root)
+
+    def available(self, policy: Policy):
+        return [entry.tool for entry in self._tools.values() if policy.permits(entry.effect, entry.root)]
+
+    def call_batch(self, calls: list[dict], policy: Policy, budget: Budget) -> list[Receipt]:
+        # Resolve every requested ID, including rejected batches; never partially execute one.
+        over_budget = len(calls) > budget.max_tools - budget.tools
+        results = []
+        for call in calls:
+            name = call["name"]
+            entry = self._tools.get(name)
+            effect = entry.effect.value if entry else "unknown"
+            error = ("Tool budget exceeded" if over_budget else
+                     "Unknown tool" if entry is None else
+                     "Permission denied" if not policy.permits(entry.effect, entry.root) else None)
+            if error:
+                results.append(Receipt(call["id"], name, effect, "denied", error))
+                continue
+            budget.tools += 1
+            try:
+                output = entry.tool.invoke({**call, "type": "tool_call"})
+                artifact = output.artifact if isinstance(output.artifact, dict) else {}
+                content = str(output.content)
+                # Built-in adapters supply an explicit receipt; legacy text tools have no
+                # success certificate and cannot be used for deterministic verification.
+                failed = output.status == "error" or artifact.get("ok") is False
+                results.append(Receipt(call["id"], name, effect,
+                    "failed" if failed else "succeeded", content, artifact))
+            except Exception as exc:
+                results.append(Receipt(call["id"], name, effect, "failed",
+                                       f"{type(exc).__name__}: {exc}"))
+        for receipt, call in zip(results, calls):
+            receipt.arguments = dict(call.get("args", {}))
+        self.history.extend(results)
+        return results
+
+    def call(self, name, args, policy, budget):
+        return self.call_batch([dict(name=name, args=args, id=str(uuid4()))], policy, budget)[0]

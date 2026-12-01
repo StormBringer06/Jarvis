@@ -1,0 +1,113 @@
+# Jarvis architecture and next steps
+
+Jarvis is one local assistant with many capabilities. LangGraph coordinates tasks,
+Ollama serves a shared local model, Python executes tools, and SQLite stores local
+project metadata and audit records. No paid model API is required.
+
+## Change from the prototype
+
+The universal Planner → Executor → Reviewer loop has been replaced in the CLI by
+a coordinator with task-specific workflows. A second call to the same model is
+useful criticism, but does not independently verify an answer. Repeating that loop
+for arithmetic, file reads, conversation, and future browser actions is expensive
+and gives a misleading common `approved` flag.
+
+`main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
+`capabilities.py` owns registered tools, permissions, budgets, and receipts.
+`source_workflow.py` retains the earlier prototype and reusable source explanation
+helpers; its old graph is not the CLI runtime. `source_inspection.py` extracts
+Python syntax facts without executing the inspected code.
+
+The coordinator handles explicit arithmetic deterministically, explicit source
+inspection through a specialist, and other requests through a bounded general
+agent. `--capability` can override that initial routing. This is an incremental
+coordinator, not a complete planner for arbitrary multi-step tasks.
+
+## Execution and verification are separate
+
+| Result | Meaning |
+| --- | --- |
+| `answered` / `unverified` | A general model answer was produced; no correctness certificate |
+| `completed` / `tool_result` | Arithmetic result comes directly from the Python calculator |
+| `completed` / `source_evidence` | Requested source files were inspected and citation locations checked; interpretation remains unverified |
+| `partial` | Some work could not finish; receipts/evidence and gaps are reported |
+| `needs_input` | More information or an explicit project is required |
+| `needs_permission` | The selected project has no read grant for this task |
+| `unsupported` | The explicitly requested capability is not installed |
+| `failed` | A handler/model/tool failed; executed tool receipts are retained |
+
+A successful tool invocation does not prove its natural-language interpretation.
+Valid source lines do not prove that a claim follows from those lines. No model
+answer is automatically promoted to verified memory. Old rejected task-history
+rows are excluded from recent project memory. Run logs and tool receipts are
+stored separately in `task_runs` and `tool_events` under the ignored `data/` folder.
+The general agent receives bounded selected-project metadata and summary as
+untrusted reference; past run outputs are not automatically injected as facts.
+
+## Permissions
+
+Tool registrations carry trusted effect classifications. The model can request
+only registered tools; it cannot add registrations, assign effects, or grant
+permissions. Both advertised tools and actual dispatch are checked against policy.
+Project tools additionally constrain paths, extensions, file sizes, and linked
+paths. These are application-level controls, not a hardened OS sandbox.
+
+Project selection and permission are distinct. Automatic selection currently
+recognizes unambiguous registered project names. Multiple matches require explicit
+selection; an active project does not override unrelated tasks. Description-based
+LLM routing from `router.py` remains experimental and is not used to grant access.
+
+`--allow-project-read` grants reads only in the selected root for this invocation.
+General workspace `.txt` reads are available without a project and can be disabled
+with `--no-workspace-read`. Workspace files are not exposed when a project is
+selected. Writes, shell commands, network operations, and external submissions
+have no policy grants in this release, including if an effectful test tool is
+registered. There is no automatic approval based on model output.
+
+Per task: at most five dispatched tool calls and six model calls, sequentially.
+An oversized tool batch executes nothing. Rejected calls receive error receipts
+without consuming dispatched-call counts. Model failures do not erase receipts.
+
+## Commands
+
+From PowerShell in the project directory:
+
+```powershell
+.\.venv\Scripts\python.exe main.py --list-capabilities
+.\.venv\Scripts\python.exe main.py --task "Calculate (125 * 48) + 375"
+.\.venv\Scripts\python.exe main.py --general --task "Explain Python dictionaries"
+.\.venv\Scripts\python.exe main.py --project Jarvis --allow-project-read --task "Read main.py, memory.py and router.py and explain routing and memory retrieval"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -q
+```
+
+The source command requires Ollama and the installed local model. Arithmetic,
+capability listing, and missing-permission responses do not call the model.
+The CLI appends local audit logs; regression tests use temporary databases.
+
+## Expansion order
+
+1. Add a read-only spreadsheet capability: scoped `.xlsx` input, workbook/sheet
+   inspection, formula-aware output, and fixture-based verification. Keep edits
+   separate until a concrete diff/backup/approval workflow exists.
+2. Add web research through a reviewed free/local integration, returning URLs and
+   retrieval evidence. Distinguish public reads from authenticated/external writes.
+3. Add an MCP adapter behind the same registry, with trusted configuration, reviewed
+   servers, explicit effects, timeouts, schemas, and per-server scope/cost checks.
+   MCP is an interoperability protocol, not a replacement for host permissions.
+   No MCP transport/server is connected by this change.
+4. Add task-bound approvals for writes/tests/commands, checked against a concrete
+   operation, root, arguments and content hash, with backups and verification.
+5. Add session IDs and LangGraph checkpoints, then a persistent chat UI. Keep
+   execution checkpoints, audit history, and curated long-term memory separate.
+6. Expand planning/delegation only when representative end-to-end evaluations
+   justify it. Benchmark model/tool choices against arithmetic, source inspection,
+   spreadsheet, research, ambiguity, permissions, and failure-recovery tasks.
+
+Specialist agents are optional workflows over a shared model and tool registry;
+they do not require independent model copies. Qwen's interpretation quality remains
+a known limit, independent of routing, permission checks, and tool execution.
+
+Design references: [LangGraph workflows and agents](https://langchain-ai.github.io/langgraph/tutorials/workflows/)
+and [MCP architecture](https://modelcontextprotocol.io/specification/2025-11-25/architecture).
+Qwen-specific thinking controls follow the [Qwen3 model documentation](https://qwenlm.github.io/blog/qwen3/);
+unfinished model drafts are reported as partial responses rather than final answers.

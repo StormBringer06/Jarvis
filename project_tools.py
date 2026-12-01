@@ -80,8 +80,8 @@ def create_project_tools(project_root: str):
                 except (ValueError, OSError):
                     continue
 
-    @tool
-    def list_project_files() -> str:
+    @tool(response_format="content_and_artifact")
+    def list_project_files() -> tuple:
         """List readable source files in the active project."""
         files = []
 
@@ -105,7 +105,8 @@ def create_project_tools(project_root: str):
             if len(files) >= 200 or sum(len(f) + 1 for f in files) >= MAX_OUTPUT_CHARS:
                 break
 
-        return "\n".join(files) or "No readable files found"
+        return "\n".join(files) or "No readable files found", {
+            "ok": True, "kind": "file_listing", "files": files, "complete": False}
 
     @tool(response_format="content_and_artifact")
     def inspect_python_file(relative_path: str, query: str) -> tuple:
@@ -183,11 +184,11 @@ def create_project_tools(project_root: str):
         except (ValueError, OSError, UnicodeError) as exc:
             return f"File error: {exc}", {"ok": False}
 
-    @tool
-    def search_project_files(query: str) -> str:
+    @tool(response_format="content_and_artifact")
+    def search_project_files(query: str) -> tuple:
         """Search readable project files for an exact text fragment."""
         if not query or len(query) > 200:
-            return "Error: invalid search query"
+            return "Error: invalid search query", {"ok": False}
 
         matches = []
 
@@ -234,7 +235,8 @@ def create_project_tools(project_root: str):
             if len(matches) >= 20 or sum(len(m) + 1 for m in matches) >= MAX_OUTPUT_CHARS:
                 break
 
-        return "\n".join(matches) or "No matches found"
+        return "\n".join(matches) or "No matches found", {
+            "ok": True, "kind": "file_search", "matches": matches, "complete": False}
 
     return [
         list_project_files,

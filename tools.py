@@ -53,51 +53,57 @@ def evaluate(node):
     raise ValueError("Invalid expression")
 
 
-@tool
-def calculator(expression: str) -> str:
+@tool(response_format="content_and_artifact")
+def calculator(expression: str) -> tuple:
     """Calculate a basic arithmetic expression, such as
     '(25 * 4) + 10'. Supports +, -, *, / and parentheses.
     """
     try:
         if len(expression) > 200:
-            return "Error: expression too long"
+            return "Error: expression too long", {"ok": False}
 
         tree = ast.parse(expression, mode="eval")
         result = evaluate(tree)
-        return str(result)
+        return str(result), {"ok": True, "kind": "calculation", "value": str(result)}
 
     except (ValueError, SyntaxError, ZeroDivisionError,
             OverflowError, RecursionError) as error:
-        return f"Calculation error: {error}"
+        return f"Calculation error: {error}", {"ok": False}
 
 
-@tool
-def read_file(filename: str) -> str:
+@tool(response_format="content_and_artifact")
+def read_file(filename: str) -> tuple:
     """Read a UTF-8 .txt file from the Jarvis workspace.
     Provide a filename such as 'notes.txt'.
     """
     try:
         if Path(filename).name != filename:
-            return "Error: provide only a filename"
+            return "Error: provide only a filename", {"ok": False}
 
         if not filename.lower().endswith(".txt"):
-            return "Error: only .txt files are allowed"
+            return "Error: only .txt files are allowed", {"ok": False}
 
         path = (WORKSPACE / filename).resolve()
 
         if not path.is_relative_to(WORKSPACE.resolve()):
-            return "Error: access denied"
+            return "Error: access denied", {"ok": False}
 
         if not path.is_file():
-            return "Error: file does not exist"
+            return "Error: file does not exist", {"ok": False}
 
-        if path.stat().st_size > 100_000:
-            return "Error: file is too large"
-
-        return path.read_text(encoding="utf-8")
+        with path.open("rb") as stream:
+            raw = stream.read(100_001)
+        if len(raw) > 100_000:
+            return "Error: file is too large", {"ok": False}
+        text = raw.decode("utf-8-sig")
+        if "\x00" in text:
+            return "Error: binary content", {"ok": False}
+        truncated = len(text) > 4000
+        return text[:4000] + ("\n[File excerpt truncated]" if truncated else ""), {
+            "ok": True, "kind": "workspace_read", "path": filename, "complete": not truncated}
 
     except (OSError, UnicodeError) as error:
-        return f"File error: {error}"
+        return f"File error: {error}", {"ok": False}
 
 
 TOOLS = [calculator, read_file]

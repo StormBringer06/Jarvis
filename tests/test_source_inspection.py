@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-import main
+import source_workflow as main
 from source_inspection import python_evidence
 
 

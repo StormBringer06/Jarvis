@@ -15,3 +15,7 @@ Use the project's `.venv/Scripts/python.exe`. Run offline regression tests with
 writes sample task history and is not an isolated regression test.
 
 Keep model inference local through Ollama and preserve the zero-paid-API goal.
+
+Jarvis is a general-purpose assistant. Read `docs/architecture.md` before changing
+the runtime. Add capabilities through the coordinator and permission-controlled
+registry, and distinguish tool execution evidence from model-answer correctness.

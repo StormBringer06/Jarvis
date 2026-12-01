@@ -1,5 +1,8 @@
 
 import sqlite3
+import json
+from dataclasses import asdict
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -10,8 +13,14 @@ DATA_DIR.mkdir(exist_ok=True)
 DB_PATH = DATA_DIR / "jarvis.db"
 
 
+@contextmanager
 def connect():
-    return sqlite3.connect(DB_PATH)
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 def init_database():
@@ -44,6 +53,29 @@ def init_database():
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS task_runs (
+                id TEXT PRIMARY KEY,
+                project_id INTEGER,
+                task TEXT NOT NULL,
+                capability TEXT NOT NULL,
+                status TEXT NOT NULL,
+                verification TEXT NOT NULL,
+                result TEXT NOT NULL,
+                model_calls INTEGER NOT NULL,
+                tool_calls INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS tool_events (
+                run_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                receipt_json TEXT NOT NULL,
+                PRIMARY KEY (run_id, sequence),
+                FOREIGN KEY (run_id) REFERENCES task_runs(id)
             )
         """)
 
@@ -136,9 +168,25 @@ def get_recent_tasks(project_id, limit=5):
         rows = conn.execute("""
             SELECT task, result, approved, created_at
             FROM task_history
-            WHERE project_id = ?
+            WHERE project_id = ? AND approved = 1
             ORDER BY id DESC
             LIMIT ?
         """, (project_id, limit)).fetchall()
 
     return [dict(row) for row in rows]
+
+
+def save_run(project_id, task, result):
+    """Audit log only. Model answers are not automatically promoted to durable knowledge."""
+    with connect() as conn:
+        conn.execute("""
+            INSERT INTO task_runs
+                (id, project_id, task, capability, status, verification, result,
+                 model_calls, tool_calls, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (result.run_id, project_id, task, result.capability, result.status,
+              result.verification, result.text, result.model_calls, result.tool_calls,
+              datetime.now(timezone.utc).isoformat()))
+        conn.executemany("INSERT INTO tool_events (run_id, sequence, receipt_json) VALUES (?, ?, ?)",
+                         [(result.run_id, index, json.dumps(asdict(receipt)))
+                          for index, receipt in enumerate(result.receipts)])

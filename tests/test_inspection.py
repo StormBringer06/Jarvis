@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-import main
+import source_workflow as main
 from project_tools import create_project_tools
 
 
