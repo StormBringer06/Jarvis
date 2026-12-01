@@ -1,0 +1,31 @@
+# Local Python environments and generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Private task history, project registry, and working files
+data/
+workspace/
+*.db
+*.db-*
+*.sqlite*
+*.log
+
+# Credentials and machine-specific configuration
+.env
+.env.*
+!.env.example
+.aws/
+.ssh/
+.codex/
+.agents/
+.vscode/
+.idea/
+*.pem
+*.key
+credentials*.json
+secrets*.json

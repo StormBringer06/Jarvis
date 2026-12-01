@@ -1,0 +1,17 @@
+# Project workflow
+
+Use Git for versioning. The user has requested pushes to
+`https://github.com/StormBringer06/Jarvis.git`.
+
+Commit coherent, verified changes with descriptive messages and push to the
+configured remote after completing requested work. Check remote history first;
+do not overwrite remote history or force-push without explicit authorization.
+
+Keep virtual environments, credentials, local project registries, task history,
+and personal workspace contents out of Git. Respect `.gitignore`.
+
+Use the project's `.venv/Scripts/python.exe`. Run offline regression tests with
+`python -m unittest discover -s tests -v`. The older root-level `test_memory.py`
+writes sample task history and is not an isolated regression test.
+
+Keep model inference local through Ollama and preserve the zero-paid-API goal.
