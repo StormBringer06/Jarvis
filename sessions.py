@@ -59,10 +59,11 @@ class ChatSession:
         self._mcp_git_roots = frozenset([project["root_path"]])
         return project
 
-    def run_turn(self, task, **options):
+    def run_turn(self, task, *, permission_gate=None, **options):
         # Consume before routing/execution, even if a task fails or is ambiguous.
         policy = Policy(workspace_read=self.workspace_read, project_read_roots=self._read_roots,
-                        web_read_urls=self._web_urls, mcp_git_roots=self._mcp_git_roots)
+                        web_read_urls=self._web_urls, mcp_git_roots=self._mcp_git_roots,
+                        permission_gate=permission_gate)
         self._clear_grants()
         session = get_session(self.session_id)
         explicit = get_project(session["project_id"]) if session["selection_mode"] == "project" else None
@@ -76,6 +77,8 @@ class ChatSession:
                                          general=session["selection_mode"] == "general")
         if error:
             raise ValueError(error)
+        if permission_gate is not None:
+            permission_gate.bind(project)
         project_id = project["id"] if project else None
         history = session_history(self.session_id, project_id)
         result = run_task(task, self.model, project=project, policy=policy, conversation=history,

@@ -29,6 +29,26 @@ class Policy:
     project_read_roots: frozenset[str] = frozenset()
     web_read_urls: frozenset[str] = frozenset()
     mcp_git_roots: frozenset[str] = frozenset()
+    permission_gate: Any = field(default=None, repr=False, compare=False)
+
+    def available(self, effect: Effect, root=None) -> bool:
+        """Advertising a requestable tool never grants or prompts for access."""
+        return self.permits(effect, root) or bool(
+            self.permission_gate and self.permission_gate.can_request(effect, root))
+
+    def authorise(self, effect: Effect, root=None, *, url=None, operation=None) -> bool:
+        if effect == Effect.NETWORK:
+            if url is None:
+                return False
+            if self.permits_url(url):
+                return True
+        elif self.permits(effect, root):
+            return True
+        if self.permission_gate is None:
+            return False
+        if effect == Effect.MCP_GIT_READ and not self.authorise(Effect.PROJECT_READ, root, operation=operation):
+            return False
+        return self.permission_gate.authorise(effect, root, url=url, operation=operation)
 
     def permits_url(self, url) -> bool:
         from web_tools import normalise_url
@@ -107,7 +127,7 @@ class ToolRegistry:
         self._tools[tool.name] = RegisteredTool(tool, effect, root)
 
     def available(self, policy: Policy):
-        return [entry.tool for entry in self._tools.values() if policy.permits(entry.effect, entry.root)]
+        return [entry.tool for entry in self._tools.values() if policy.available(entry.effect, entry.root)]
 
     def call_batch(self, calls: list[dict], policy: Policy, budget: Budget) -> list[Receipt]:
         # Resolve every requested ID, including rejected batches; never partially execute one.
@@ -119,8 +139,10 @@ class ToolRegistry:
             effect = entry.effect.value if entry else "unknown"
             error = ("Tool budget exceeded" if over_budget else
                      "Unknown tool" if entry is None else
-                     "Permission denied" if not policy.permits(entry.effect, entry.root) else None)
-            if error is None and entry.effect == Effect.NETWORK and not policy.permits_url(call.get("args", {}).get("url")):
+                     "Permission denied" if not policy.authorise(entry.effect, entry.root,
+                         url=call.get("args", {}).get("url") if entry.effect == Effect.NETWORK else None,
+                         operation=name) else None)
+            if error is None and entry.effect == Effect.NETWORK and policy.permission_gate is None and not policy.permits_url(call.get("args", {}).get("url")):
                 error = "URL was not explicitly granted for this task"
             if error:
                 results.append(Receipt(call["id"], name, effect, "denied", error))

@@ -4,6 +4,10 @@ Jarvis is one local assistant with many capabilities. LangGraph coordinates task
 Ollama serves a shared local model, Python executes tools, and SQLite stores local
 project metadata and audit records. No paid model API is required.
 
+For normal use, the temporary [local chat web app](web-app.md) provides project
+selection, conversations and permission pop-ups. Double-click `launch_jarvis.pyw`;
+the terminal CLI remains available for testing and advanced maintenance.
+
 ## Change from the prototype
 
 The universal Planner → Executor → Reviewer loop has been replaced in the CLI by
@@ -88,6 +92,13 @@ Local Git MCP reads additionally require `--allow-mcp-git` for the same selected
 root. This does not grant general command or network execution. In chat, both
 the Git grant and project read grant expire after the next task.
 
+The web app supplies a host-owned permission gate instead of pre-grant flags.
+Requestable tools can be advertised without granting access; specialist checks
+and actual dispatch pause for an explicit decision. Scope is bound to the
+resolved project and user-supplied URLs. Read decisions last only for one task.
+File changes require their own host diff review and approval. The same task
+continues after approval, preserving budgets and receipts.
+
 Per task: at most five dispatched tool calls and six model calls, sequentially.
 An oversized tool batch executes nothing. Rejected calls receive error receipts
 without consuming dispatched-call counts. Model failures do not erase receipts.
@@ -130,8 +141,9 @@ The CLI appends local audit logs; regression tests use temporary databases.
    New files, spreadsheet editing, test/command execution and other side effects
    require their own reviewed capabilities and verification.
 5. Session IDs, resumable terminal chat, scoped turn history and project-management
-   commands are implemented; see [chat usage](chat.md). A browser UI and mid-tool
-   LangGraph checkpoints remain future work. Execution state, conversation history,
+   commands are implemented; see [chat usage](chat.md). A temporary local browser
+   UI with permission pop-ups is implemented; see [web app usage](web-app.md).
+   Durable mid-tool checkpoints remain future work. Execution state, conversation history,
    audit records and curated knowledge stay separate.
 6. Expand planning/delegation only when representative end-to-end evaluations
    justify it. Benchmark model/tool choices against arithmetic, source inspection,

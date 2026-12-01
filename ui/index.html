@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jarvis · Local assistant</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside>
+    <a class="brand" href="/" aria-label="Jarvis home"><span class="brand-mark">J</span> Jarvis <span class="tag">LOCAL</span></a>
+    <button id="new-chat" class="secondary">＋ New chat</button>
+    <label for="chats">Your chats</label>
+    <select id="chats" aria-label="Resume a chat"></select>
+    <div class="scope-card">
+      <label for="scope">Working context</label>
+      <select id="scope"><option value="general">General</option><option value="auto">Choose from my message</option></select>
+      <p id="scope-description">Ask a question or choose a project to work with its files.</p>
+      <button id="add-project" class="text-button">Add a project</button>
+    </div>
+    <div class="sidebar-note"><strong>You stay in control.</strong><p>Jarvis asks before accessing files, reading web pages or using Git. File changes get their own review.</p><span>Local Ollama · Qwen3 4B</span></div>
+  </aside>
+  <main>
+    <header><div><span class="eyebrow">YOUR LOCAL ASSISTANT</span><h1 id="heading">A little help with anything.</h1></div><span class="local-badge">On your computer</span></header>
+    <section id="messages" aria-label="Conversation" aria-live="polite"></section>
+    <div class="composer-wrap">
+      <p id="error" role="alert" hidden></p>
+      <div id="activity" role="status" hidden><span class="pulse"></span><span id="activity-text">Jarvis is working…</span><button id="stop" class="text-button">Stop task</button></div>
+      <form id="composer">
+        <label for="message" class="sr-only">Message Jarvis</label>
+        <textarea id="message" rows="3" maxlength="6000" placeholder="Ask Jarvis anything, or describe what you’d like to do…" required></textarea>
+        <div class="composer-bottom"><button id="details-toggle" class="text-button" type="button" aria-expanded="false">Task details</button><span class="keyboard-hint">Ctrl + Enter to send</span><button id="send" type="submit">Send message</button></div>
+        <div id="task-details" hidden>
+          <p>Optional details for a specific file or Git view. Access is still requested when needed.</p>
+          <div class="detail-grid"><label>Workbook<input id="workbook" placeholder="Budget.xlsx"></label><label>Worksheet<input id="sheet" placeholder="Expenses"></label><label>Cell range<input id="cell-range" placeholder="A1:F10"></label><label>Git view<select id="git-view"><option value="">Choose automatically</option><option value="status">Status</option><option value="diff">Unstaged changes</option><option value="staged">Staged changes</option><option value="log">Recent commits</option><option value="overview">Overview</option></select></label></div>
+        </div>
+      </form>
+      <p class="footnote">Approvals last for this task only. Jarvis can make mistakes; check important results.</p>
+    </div>
+  </main>
+  <dialog id="permission" aria-labelledby="permission-title" aria-describedby="permission-summary">
+    <div class="dialog-top"><span class="permission-icon">?</span><span class="eyebrow">YOUR PERMISSION IS NEEDED</span></div>
+    <h2 id="permission-title">Allow access?</h2>
+    <p id="permission-summary">Approve this request for the current task only.</p>
+    <label>Scope</label><div id="permission-scope" class="permission-scope"></div>
+    <pre id="permission-detail" tabindex="0"></pre>
+    <p class="permission-note">Approve only if this matches what you asked Jarvis to do. Denying keeps this access blocked.</p>
+    <div class="dialog-actions"><button id="deny" class="secondary">Deny</button><button id="approve">Approve for this task</button></div>
+  </dialog>
+  <dialog id="project-dialog" aria-labelledby="project-title">
+    <form id="project-form"><span class="eyebrow">WORK WITH YOUR FILES</span><h2 id="project-title">Add a project</h2><p>Choose a name and the existing folder on this computer. Adding it does not grant file access.</p><label for="project-name">Project name</label><input id="project-name" required maxlength="80" placeholder="My project"><label for="project-path">Folder path</label><input id="project-path" required placeholder="C:\Users\you\Documents\My project"><p id="project-error" role="alert"></p><div class="dialog-actions"><button id="project-cancel" type="button" class="secondary">Cancel</button><button type="submit">Add project</button></div></form>
+  </dialog>
+</body>
+</html>

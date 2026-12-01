@@ -1,5 +1,9 @@
 # Persistent chat and project management
 
+For a browser interface with permission pop-ups, double-click `launch_jarvis.pyw`.
+See [local web app usage](web-app.md). The commands below remain available for
+testing and maintenance.
+
 Completed chat turns now survive restarting Jarvis. They retain their project,
 execution receipts and verification labels; conversation is not automatically
 promoted to verified knowledge.
