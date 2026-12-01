@@ -44,6 +44,8 @@ def _initialise():
         conn.execute("""CREATE TABLE IF NOT EXISTS edit_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id TEXT NOT NULL,
             event TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL)""")
+        if "plan_json" not in {row[1] for row in conn.execute("PRAGMA table_info(edit_proposals)")}:
+            conn.execute("ALTER TABLE edit_proposals ADD COLUMN plan_json TEXT")
 
 
 def _event(conn, proposal_id, event, detail=""):
@@ -90,8 +92,8 @@ def _checks(path, data, syntax=True):
     if path.suffix.casefold() == ".xlsx":
         from spreadsheet_editing import package
         package(data)
-        return ["Bounded XLSX package and metadata XML validation", "Exact reviewed table-addition/backup bytes",
-                "Existing worksheet parts preserved; Excel application behaviour is not certified"]
+        return ["Bounded XLSX package and metadata XML validation", "Exact reviewed workbook plan/backup bytes",
+                "Unrelated workbook content retained; Excel calculation/rendering is not certified"]
     if len(data) > MAX_BYTES or b"\x00" in data:
         raise ValueError("Replacement is too large or contains binary content")
     text = data.decode("utf-8-sig")
@@ -117,6 +119,8 @@ def _fingerprint(row):
     fields = {key: row[key] for key in ("id", "project_id", "session_id", "root", "relative_path",
               "operation", "parent_id", "identity_json", "checks_json", "created_at", "expires_at")}
     fields.update(before=sha256(row["before_data"]).hexdigest(), after=sha256(row["after_data"]).hexdigest())
+    if row.get("plan_json") is not None:
+        fields["plan_json"] = row["plan_json"]
     return sha256(json.dumps(fields, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
 
 
@@ -127,6 +131,9 @@ def _display(text):
 
 def _diff(row):
     if Path(row["relative_path"]).suffix.casefold() == ".xlsx":
+        if row.get("plan_json"):
+            from workbook_changes import review_plan
+            return review_plan(row["before_data"], row["after_data"], json.loads(row["plan_json"]))
         from spreadsheet_editing import review_change
         return review_change(row["before_data"], row["after_data"])
     before = _display(row["before_data"].decode("utf-8-sig"))
@@ -136,7 +143,7 @@ def _diff(row):
     return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines)
 
 
-def _store(project_id, session_id, relative_path, before, after, metadata, operation="edit", parent_id=None):
+def _store(project_id, session_id, relative_path, before, after, metadata, operation="edit", parent_id=None, workbook_plan=None):
     _initialise()
     root = _project(project_id)
     path = resolve_read_path(root, relative_path)
@@ -146,7 +153,8 @@ def _store(project_id, session_id, relative_path, before, after, metadata, opera
         before_data=before, after_data=after,
         identity_json=json.dumps([metadata.st_dev, metadata.st_ino]),
         checks_json=json.dumps(_checks(path, after, syntax=operation != "rollback")), created_at=now.isoformat(),
-        expires_at=(now + timedelta(hours=24)).isoformat())
+        expires_at=(now + timedelta(hours=24)).isoformat(),
+        plan_json=json.dumps(workbook_plan, sort_keys=True, ensure_ascii=True) if workbook_plan is not None else None)
     if before == after:
         raise ValueError("The proposed change would leave the file unchanged")
     if len(_diff(row)) > MAX_DIFF:
@@ -218,7 +226,7 @@ def review_edit(proposal_id, project_id, session_id=None):
                      (sha256(token.encode()).hexdigest(), row["fingerprint"], proposal_id))
         _event(conn, proposal_id, "reviewed", row["fingerprint"])
     newline = "CRLF" if b"\r\n" in row["before_data"] else "CR" if b"\r" in row["before_data"] else "LF"
-    format_note = ("Format: XLSX (OOXML); review all new cells and table details below.\n" if Path(row["relative_path"]).suffix.casefold() == ".xlsx" else
+    format_note = ("Format: XLSX (OOXML); review all cell, table and calculation changes below.\n" if Path(row["relative_path"]).suffix.casefold() == ".xlsx" else
                    f"Encoding: UTF-8{' with BOM' if row['before_data'].startswith(bytes.fromhex('efbbbf')) else ''}; original line endings: {newline}\n")
     return (f"Proposal: {proposal_id}\nOperation: {row['operation']}\nTarget: {_display(row['root'])} / {row['relative_path']}\n"
             + format_note +
@@ -296,9 +304,19 @@ def edit_status(proposal_id, project_id, session_id=None):
             row["state"] = state
     details = {}
     if Path(row["relative_path"]).suffix.casefold() == ".xlsx" and row["operation"] == "edit":
-        from spreadsheet_editing import build_example_table
-        _, plan = build_example_table(row["before_data"])
-        details = dict(worksheet=plan["sheet"], table=plan["table"], cell_range=plan["range"])
+        if row.get("plan_json"):
+            from workbook_changes import plan_request, build_changes
+            plan = json.loads(row["plan_json"])
+            request = plan_request(plan)
+            _, summary = build_changes(row["before_data"], request)
+            details = dict(worksheet=summary["sheet"], new_worksheet=summary["create_sheet"],
+                           table=summary["table"]["name"] if summary["table"] else "none",
+                           cell_range=summary["table"]["range"] if summary["table"] else ", ".join(item["cell"] for item in summary["cells"]),
+                           recalculated=False)
+        else:
+            from spreadsheet_editing import build_example_table
+            _, plan = build_example_table(row["before_data"])
+            details = dict(worksheet=plan["sheet"], table=plan["table"], cell_range=plan["range"], new_worksheet=True)
     return dict(proposal_id=proposal_id, state=row["state"], path=row["relative_path"], **details,
                 operation=row["operation"], before_sha256=sha256(row["before_data"]).hexdigest(),
                 after_sha256=sha256(row["after_data"]).hexdigest())
@@ -314,7 +332,8 @@ def propose_rollback(proposal_id, project_id, session_id=None):
     if before != row["after_data"]:
         raise ValueError("File changed after the edit; rollback would overwrite newer content")
     return _store(project_id, session_id, row["relative_path"], before, row["before_data"], metadata,
-                  operation="rollback", parent_id=proposal_id)
+                  operation="rollback", parent_id=proposal_id,
+                  workbook_plan={"reverse_of": json.loads(row["plan_json"])} if row.get("plan_json") else None)
 
 
 def reject_edit(proposal_id, project_id, session_id=None):

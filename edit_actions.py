@@ -18,8 +18,10 @@ def perform_edit_action(action, proposal_id, project_id, session_id=None, token=
                 raise ValueError("Review the proposal and supply its approval token")
             data = approve_edit(proposal_id, token, project_id, session_id)
             ok = data["state"] == "applied"
-            workbook_note = (f"New worksheet: {data['worksheet']} | Table: {data['table']} | Cells: {data['cell_range']}\n"
+            workbook_note = (f"{'New worksheet' if data.get('new_worksheet', True) else 'Worksheet'}: {data['worksheet']} | Table: {data['table']} | Cells: {data['cell_range']}\n"
                              if "worksheet" in data else "")
+            if data.get("recalculated") is False:
+                workbook_note += "Formulas were not calculated by Jarvis. Open the workbook in Excel to recalculate.\n"
             result = TaskResult("apply_edit", "completed" if ok else "failed", "file_write_evidence" if ok else "unverified",
                 f"Proposal {proposal_id}: {data['state']}.\nFile: {data['path']}\n"
                 + workbook_note +

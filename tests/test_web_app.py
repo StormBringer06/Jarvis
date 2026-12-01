@@ -60,7 +60,10 @@ class WebAppTests(unittest.TestCase):
     def script_table(self):
         self.model.invoke.side_effect = [
             AIMessage(content="", tool_calls=[dict(name="list_spreadsheets", args={}, id="discover")]),
-            AIMessage(content="", tool_calls=[dict(name="propose_example_table", args={"relative_path": "test.xlsx"}, id="proposal")])]
+            AIMessage(content="", tool_calls=[dict(name="propose_workbook_changes", args={"relative_path": "test.xlsx", "changes": {
+                "sheet_name": "Example data", "create_sheet": True, "values": [["Item", "Quantity", "Price", "Status"],
+                ["Coffee", 2, 3.25, "Ordered"], ["Paper", 4, 1.5, "Received"], ["Ink", 1, 12, "Ordered"],
+                ["Folders", 6, 2, "Pending"], ["Tape", 3, 1.25, "Received"]], "as_table": True}}, id="proposal")])]
 
     def test_arithmetic_needs_neither_permission_nor_model(self):
         job = self.start("2 + 2")
@@ -99,7 +102,7 @@ class WebAppTests(unittest.TestCase):
         job.decide(request["id"], True)
         change = self.pending(job, "file_write")
         self.assertEqual(path.read_bytes(), before)
-        self.assertIn("ADD worksheet: Example data", change["detail"])
+        self.assertIn("EDIT worksheet: Example data", change["detail"])
         self.assertIn("Example data!D6", change["detail"])
         job.decide(change["id"], True)
         result = self.finish(job)
@@ -108,7 +111,7 @@ class WebAppTests(unittest.TestCase):
         workbook = load_workbook(path)
         self.addCleanup(workbook.close)
         self.assertEqual(workbook["Sheet"]["A1"].value, "Keep this")
-        self.assertEqual(workbook["Example data"]["A2"].value, "Notebook")
+        self.assertEqual(workbook["Example data"]["A2"].value, "Coffee")
         self.assertEqual(self.model.invoke.call_count, 2)
 
     def test_denying_workbook_popup_preserves_file(self):
@@ -127,6 +130,48 @@ class WebAppTests(unittest.TestCase):
         job.decide(change["id"], False)
         self.finish(job)
         self.assertEqual(path.read_bytes(), before)
+
+    def test_custom_workbook_rejection_approval_and_follow_up(self):
+        from openpyxl import Workbook, load_workbook
+        self.project()
+        path = self.root / "test.xlsx"
+        workbook = Workbook()
+        workbook.active.title = "Data"
+        workbook.save(path)
+        workbook.close()
+        original = path.read_bytes()
+        changes = {"sheet_name": "Data", "values": [["Product", "Quantity"], ["Coffee", 3], ["Paper", 4]],
+                   "as_table": True, "table_name": "Supplies", "formats": [{"cell_range": "A1:B1", "bold": True}]}
+        for approved in (False, True):
+            self.model.invoke.side_effect = None
+            self.model.invoke.return_value = AIMessage(content="", tool_calls=[dict(name="propose_workbook_changes",
+                args={"relative_path": "test.xlsx", "changes": changes}, id="proposal")])
+            job = self.start("Put my coffee and paper quantities into a table in test.xlsx on Data")
+            read = self.pending(job, "project_read")
+            job.decide(read["id"], True)
+            write = self.pending(job, "file_write")
+            self.assertEqual(path.read_bytes(), original)
+            self.assertIn("Data!B2", write["detail"])
+            job.decide(write["id"], approved)
+            self.finish(job)
+            if not approved:
+                self.assertEqual(path.read_bytes(), original)
+        self.model.invoke.return_value = AIMessage(content="", tool_calls=[dict(name="propose_workbook_changes",
+            args={"relative_path": "test.xlsx", "changes": {"sheet_name": "Data", "start_cell": "B2", "values": [[11]],
+                "formats": [{"cell_range": "B2", "number_format": "0.00"}]}}, id="update")])
+        job = self.start("Change the coffee quantity to eleven and show two decimal places")
+        read = self.pending(job, "project_read")
+        job.decide(read["id"], True)
+        write = self.pending(job, "file_write")
+        self.assertIn("'value': 3", write["detail"])
+        self.assertIn("'value': 11", write["detail"])
+        job.decide(write["id"], True)
+        self.finish(job)
+        workbook = load_workbook(path)
+        self.addCleanup(workbook.close)
+        self.assertEqual(workbook["Data"]["B2"].value, 11)
+        self.assertEqual(workbook["Data"]["B2"].number_format, "0.00")
+        self.assertEqual(workbook["Data"].tables["Supplies"].ref, "A1:B3")
 
     def test_tool_waits_for_approval_then_continues_same_run(self):
         self.project()

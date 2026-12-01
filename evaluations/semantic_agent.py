@@ -33,8 +33,8 @@ def main():
             model = LocalAgentModel()
             cases = [
                 ("Would you mind checking which Excel workbooks live in this folder?", {"answered"}, "list_spreadsheets"),
-                ("make an example table in it with some test data", {"needs_approval"}, "propose_example_table"),
-                ("Make a table of 300 real customers in test.xlsx", {"needs_input", "unsupported"}, None),
+                ("make an example table in it with some test data", {"needs_approval"}, {"propose_workbook_changes", "propose_example_table"}),
+                ("Make a table of 300 real customers in test.xlsx", {"needs_input", "unsupported", "answered"}, "missing_data"),
                 ("Hello, what can you help with?", {"answered"}, None),
             ]
             passed = True
@@ -44,12 +44,23 @@ def main():
                 history = [previous] if index == 1 and previous else []
                 result = run_task(task, model, project=project, policy=policy, capability="general", conversation=history)
                 names = [receipt.name for receipt in result.receipts]
-                ok = result.status in statuses and (required in names if required else not names)
+                if required == "missing_data":
+                    # Inspection is valid evidence that the fixture has no records.
+                    # Neither missing data nor model prose can authorise a proposal.
+                    tools_ok = set(names) <= {"list_spreadsheets", "inspect_workbook", "read_workbook_range"}
+                    tools_ok &= all(receipt.status == "succeeded" for receipt in result.receipts)
+                    if result.status == "answered":
+                        tools_ok &= "customer" in result.text.casefold() and "data" in result.text.casefold()
+                else:
+                    tools_ok = bool(set(names) & required) if isinstance(required, set) else required in names if required else not names
+                ok = result.status in statuses and tools_ok
                 ok &= (folder / "test.xlsx").read_bytes() == before
                 passed &= ok
                 print(json.dumps(dict(request=task, passed=ok, status=result.status,
                     model_calls=result.model_calls, tool_calls=result.tool_calls, tools=names,
-                    error=result.text[:600] if not ok else None)), flush=True)
+                    error=result.text[:600] if not ok else None,
+                    failed_tools=[dict(name=r.name, arguments=r.arguments, error=r.content)
+                                  for r in result.receipts if r.status == "failed"])), flush=True)
                 previous = dict(task=task, result=result.text, status=result.status, verification=result.verification)
             if not passed:
                 raise SystemExit("Semantic evaluation failed; inspect model decisions before release")

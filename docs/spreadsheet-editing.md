@@ -1,66 +1,82 @@
-# Reviewed example tables in existing workbooks
+# Reviewed workbook changes
 
-Jarvis can now add a fixed synthetic example table to a **new worksheet** inside
-an existing `.xlsx` workbook. This is a deliberately small first write capability,
-not general spreadsheet editing. Existing cells are never overwritten.
-
-Select the workbook's project in the web app and ask:
+Normal chat can propose custom tables, cell values, formulas and basic formatting
+in an existing `.xlsx` file. Select its project and describe the desired change;
+no particular wording is required. For example:
 
 ```text
-Can you make a table in it with some example data?
-Make an example table in it with some test data
-Add an example table in test.xlsx
+In book.xlsx on Data, put Product, Quantity and Price in A1:C1,
+then Pens, 3 and 2.50 in row 2. Make this an Excel table named Sales.
+Make the header bold and format C2 as £#,##0.00.
 ```
 
-If no filename is supplied, Jarvis performs fresh scoped discovery and proceeds
-only when it finds exactly one XLSX and the listing is complete. Otherwise name
-the workbook in your message or the workbook field in Task details. This does
-not rely on a model remembering or guessing a filename. Leave worksheet/range
-fields blank: this operation always adds a new sheet.
+Follow-up requests can update individual cells or ranges. Name the worksheet
+when it is ambiguous. A new worksheet is supported when explicitly requested.
+The model selects `propose_workbook_changes` and constructs a typed plan from
+the request and actual tool evidence. Discovery and previews remain available
+to establish filenames, sheets and existing contents. The simpler fixed
+demonstration-table tool also remains available in normal chat; the model can
+choose it for a basic example, without wording-based routing. The explicit CLI
+`propose_spreadsheet_table` workflow retains the same demonstration.
 
-The workflow requests project reads, prepares the entire proposed workbook in
-memory/private SQLite, and displays a separate write pop-up showing its target,
-hashes, new worksheet/table names and all 24 new cell values. Approval applies
-only the exact stored bytes. Denial leaves the file untouched. The existing
-host edit approval interface, stale-file and identity checks, original-byte
-backups and byte-verified replacement are reused. No model can approve a write.
+Project reads require permission. The host then presents a separate write
+pop-up containing every proposed cell change, before/after values and formats,
+table or worksheet additions, widths and calculation-cache changes. Review the
+whole proposal: the local model can misunderstand a request. It cannot approve
+or save its own changes. Rejection leaves the file untouched.
 
-The result reports the new worksheet name so you can find it in Excel. It is
-`Example data`, or a unique numbered variation. The table covers `A1:D6` with
-Item, Quantity, Unit price (GBP) and Status columns, five example stationery
-rows, filter buttons, banded rows and a frozen header. All data is synthetic.
-The original active worksheet/view is retained; select the new tab to see the
-table. No formulas are added, evaluated or recalculated.
+Approval is bound to the exact stored bytes, project, session, file identity and
+original content hash. Files changed since the review are refused. Original-byte
+backups, verified replacement and separately reviewed rollback use the existing
+edit lifecycle. CLI rollback restores the exact original bytes; the temporary
+web UI does not yet have a rollback button. Close Excel if it locks the file.
 
-Normal web chat uses semantic model decisions to discover filenames, select the
-proposal tool and check its scope. No particular wording is required. The explicit
-CLI `propose_spreadsheet_table` capability remains a zero-model testing workflow:
-one proposal tool with a filename, or discovery plus proposal without one.
-Existing project grants and budgets apply in both workflows.
+## Supported plan
+
+`changes` contains an exact `sheet_name`, optional `create_sheet`, `start_cell`
+and a rectangular `values` matrix. Strings are literal, including strings that
+start with `=`. Intentional formulas go in the separate `formulas` address map.
+`formats` applies bold and one of the supported number formats to an A1 range;
+`column_widths` maps column letters to widths. `as_table` and an optional
+`table_name` create a native Excel table with unique text headers and data rows.
+
+Formats include General, integer/decimal, grouped integer/decimal, percentages,
+GBP currency and `yyyy-mm-dd`. Formula syntax supports bounded local A1
+references, arithmetic and an allowlist including SUM, IF, ROUND, COUNT and
+lookup/text functions. No formula is evaluated by Jarvis. Data changes clear
+formula caches throughout the workbook and request full recalculation when
+opened in Excel; the review lists every cleared cache. Formatting alone does
+not request recalculation. Cycles and unsupported formulas are refused.
 
 ## Preservation and limits
 
-`spreadsheet_editing.py` adds native worksheet/table OOXML parts and appends only
-the required workbook, relationship and content-type metadata. It preserves
-every other existing package part's uncompressed contents, including worksheet
-formulas, cached values, styles and charts. Existing XML namespace declarations
-and compatibility attributes are retained. It does not round-trip the existing
-file through a workbook converter.
+`workbook_changes.py` patches OOXML directly, retaining namespace declarations
+and unknown nodes. Untouched ZIP parts retain their exact uncompressed contents;
+the file is not saved through a workbook converter. Existing comments, charts,
+other worksheets and unrelated styles are covered by preservation tests.
+The changed parts and calculation settings appear in the review.
 
-The first profile accepts ordinary transitional OOXML XLSX packages up to 2 MiB,
-with at most 2,000 parts and 32 MiB expanded data. Individual parts are capped at
-8 MiB and suspicious compression ratios are refused. Encrypted, signed,
-macro-enabled and structure-protected workbooks are refused. Workbooks already
-containing 50 sheets are refused. Existing path, read-only and hard-link
-restrictions apply. Unsupported layouts fail without writing.
+The initial general editing profile is intentionally bounded:
 
-The CLI host review/approval/rollback commands also work with these proposals.
-Rollback requires a separate reviewed reverse operation, refuses newer file
-changes and restores the exact original bytes. The temporary web UI still has
-no rollback button. Windows replacement may fail if Excel locks the workbook;
-close it and prepare a fresh proposal if necessary.
+- Existing transitional XLSX, at most 2 MiB compressed, 8 MiB expanded and
+  2,000 package parts; at most 50 worksheets and 100,000 indexed source cells.
+- At most 200 affected cells per proposal, matrices/ranges of at most 50 rows
+  and 20 columns, within the first 10,000 rows. Strings are at most 1,000
+  characters. Complete reviews over 24,000 characters are refused, never hidden.
+- New tables cannot overlap existing ones. Existing table headers, calculated
+  columns and totals, merged-cell edits, rich-cell overwrites and shared/array
+  formula-group overwrites are refused. Existing ordinary table body values
+  can be edited.
+- Protected worksheets, macro-enabled, encrypted and signed packages are
+  unsupported. Data edits requiring recalculation refuse external-data links,
+  connections and unsupported existing formulas. Chartsheets are unsupported.
+  Path, read-only and hard-link restrictions remain in force.
 
-Tests reopen generated workbooks with openpyxl, inspect native table definitions,
-compare existing part contents, exercise actual writes/rollback and verify both
-approval and denial through the web worker. Excel application rendering and
-calculation behaviour are not certified by these checks.
+Unsupported workbooks fail without saving. This does not cover every Excel
+feature. Workbook reopening and package comparisons verify the stored result;
+Excel application rendering, chart refresh and calculation are not certified.
+
+Run `python -m evaluations.workbook_conversation` with Ollama for the live local
+model conversation check. It uses temporary workbooks/databases and simulated
+approvals to test custom data, formulas, formatting, rejection, approval,
+follow-up editing and exact rollback, separate from offline regression tests.

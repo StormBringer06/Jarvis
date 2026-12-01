@@ -15,6 +15,12 @@ def discover_fixture() -> str:
     return "test.xlsx"
 
 
+@tool
+def change_fixture(relative_path: str, value: int) -> str:
+    """Propose a fixture value change."""
+    return "proposal"
+
+
 class LocalModelTests(unittest.TestCase):
     def setUp(self):
         self.chat = Mock(model="qwen3:4b")
@@ -30,6 +36,7 @@ class LocalModelTests(unittest.TestCase):
         response = self.model.invoke([HumanMessage(content="What is in the folder?")])
         self.assertEqual(response.tool_calls[0]["name"], "discover_fixture")
         self.assertEqual(response.content, "")
+        self.assertTrue(self.chat.bind.call_args.kwargs["reasoning"])
         self.assertIn("discover_fixture", self.chat.bind.call_args.kwargs["format"]["properties"]["tool"]["enum"])
 
     def test_answer_and_clarification_need_no_tool(self):
@@ -39,10 +46,41 @@ class LocalModelTests(unittest.TestCase):
             self.assertEqual(response.additional_kwargs["jarvis_action"], action)
             self.assertFalse(response.tool_calls)
 
-    def test_invented_tool_is_rejected(self):
-        self.reply("tool", "approve_edit")
+    def test_tool_selection_and_typed_arguments_are_separate_calls(self):
+        model = LocalAgentModel(self.chat).bind_tools([change_fixture])
+        self.reply("tool", "change_fixture", text="")
+        messages = [HumanMessage(content="Set the value in test.xlsx to 7")]
+        selected = model.invoke(messages)
+        self.assertTrue(selected.additional_kwargs["argument_generation_required"])
+        self.assertEqual(selected.tool_calls[0]["args"], {})
+        self.chat.invoke.return_value = AIMessage(content='{"relative_path":"test.xlsx","value":7}')
+        response = model.generate_arguments(messages, selected)
+        self.assertEqual(response.tool_calls[0]["args"], {"relative_path": "test.xlsx", "value": 7})
+        self.assertEqual(response.tool_calls[0]["id"], selected.tool_calls[0]["id"])
+        self.assertEqual(self.chat.invoke.call_count, 2)
+        schema = self.chat.bind.call_args.kwargs["format"]
+        self.assertEqual(set(schema["properties"]), {"relative_path", "value"})
+        self.assertFalse(self.chat.bind.call_args.kwargs["reasoning"])
+
+    def test_incomplete_argument_generation_never_dispatches(self):
+        model = LocalAgentModel(self.chat).bind_tools([change_fixture])
+        self.reply("tool", "change_fixture", text="")
+        selected = model.invoke([HumanMessage(content="Change test.xlsx")])
+        self.chat.invoke.return_value = AIMessage(content="", response_metadata={"done_reason": "length"})
+        response = model.generate_arguments([], selected)
+        self.assertFalse(response.tool_calls)
+
+    def test_selector_cannot_smuggle_arguments_into_dispatch(self):
+        self.reply("tool", "discover_fixture", arguments={"untrusted": True})
         with self.assertRaises(ValueError):
-            self.model.invoke([HumanMessage(content="Write without permission")])
+            self.model.invoke([HumanMessage(content="Find files")])
+
+    def test_invented_tool_is_rejected_without_dispatch(self):
+        self.reply("tool", "approve_edit")
+        response = self.model.invoke([HumanMessage(content="Write without permission")])
+        self.assertFalse(response.tool_calls)
+        self.assertEqual(response.additional_kwargs["jarvis_action"], "clarify")
+        self.assertIn("No action was taken", response.content)
 
     def test_tool_arguments_on_an_answer_are_rejected(self):
         self.reply("answer", "discover_fixture")
@@ -59,6 +97,7 @@ class LocalModelTests(unittest.TestCase):
         self.reply()
         self.model.invoke([HumanMessage(content="Find files"), ToolMessage(content="test.xlsx", name="discover_fixture", tool_call_id="done")])
         schema = self.chat.bind.call_args.kwargs["format"]
+        self.assertTrue(self.chat.bind.call_args.kwargs["reasoning"])
         self.assertEqual(schema["properties"]["tool"]["enum"], ["none"])
         self.assertNotIn("tool", schema["properties"]["action"]["enum"])
 

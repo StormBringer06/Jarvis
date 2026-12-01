@@ -47,9 +47,9 @@ explicitly included in your message. Advertising tools never grants access.
 Read approval covers that scope for the current task. A later task asks again.
 Denied scopes stay denied for that task. Unknown tools, other roots, arbitrary
 URLs and unsupported side effects cannot be enabled by the model. Generic
-commands, arbitrary spreadsheet editing and external writes remain unavailable.
-The [example-table workflow](spreadsheet-editing.md) can add a fixed synthetic
-table to a new XLSX worksheet after a separate, complete write review.
+commands and external writes remain unavailable. The
+[workbook editing workflow](spreadsheet-editing.md) supports bounded custom
+tables, cell updates, formulas and formatting after a separate complete review.
 
 File changes get a separate **Apply this exact file change?** pop-up with the
 complete diff, target, hashes and checks. Approval invokes the existing host

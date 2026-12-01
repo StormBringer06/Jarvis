@@ -26,8 +26,10 @@ and gives a misleading common `approved` flag.
 `spreadsheet_tools.py` supplies bounded read-only XLSX metadata and cell previews;
 `file_discovery.py` supplies bounded spreadsheet filename discovery without model
 calls or workbook parsing, through the same permission-controlled registry.
-`spreadsheet_editing.py` prepares a fixed example table on a new XLSX worksheet;
-it reuses the existing host review, byte backup, approval and rollback lifecycle.
+`workbook_changes.py` prepares bounded custom XLSX tables, values, formulas and
+formatting through the existing host review, byte backup, approval and rollback
+lifecycle. `spreadsheet_editing.py` retains the simpler demonstration-table tool
+for semantic selection and the explicit CLI workflow.
 `scoped_files.py` shares path restrictions with source-file tools.
 `web_tools.py` handles bounded public HTTPS reads with exact per-task URL grants.
 `sessions.py` owns persistent chat and next-task grants; `project_selection.py`
@@ -135,9 +137,9 @@ The CLI appends local audit logs; regression tests use temporary databases.
 
 1. Read-only spreadsheet inspection is implemented: scoped `.xlsx` input, sheet
    selection, typed range previews, formula/cache separation, and fixture tests.
-   See [spreadsheet usage and limits](spreadsheets.md). A first reviewed write
-   capability adds an [example table on a new worksheet](spreadsheet-editing.md).
-   Aggregation and arbitrary cell editing remain future work.
+   See [spreadsheet usage and limits](spreadsheets.md). Reviewed writes now cover
+   [custom tables, cell updates, formulas and formatting](spreadsheet-editing.md).
+   A calculation engine and broader Excel feature coverage remain future work.
 2. Public HTTPS retrieval and URL-based summaries are implemented. See [web usage
    and limits](web.md). Search, JavaScript and authenticated browsing remain future
    integrations; public reads are separate from external writes.
@@ -148,7 +150,8 @@ The CLI appends local audit logs; regression tests use temporary databases.
    Additional servers require their own reviewed profiles and effect decisions.
 4. Task-bound text-edit approvals, complete diffs, original-byte backups, stale
    checks and separately approved rollback are implemented; see [editing usage](editing.md).
-   New files, arbitrary spreadsheet edits, test/command execution and other side effects
+   New files, workbook features beyond the bounded editing profile,
+   test/command execution and other side effects
    require their own reviewed capabilities and verification.
 5. Session IDs, resumable terminal chat, scoped turn history and project-management
    commands are implemented; see [chat usage](chat.md). A temporary local browser

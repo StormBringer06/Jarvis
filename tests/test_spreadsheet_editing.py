@@ -139,7 +139,8 @@ class WorkbookEditTests(unittest.TestCase):
         from langchain_core.messages import AIMessage
         model = Mock()
         model.bind_tools.return_value = model
-        model.invoke.return_value = AIMessage(content="", tool_calls=[dict(name="propose_example_table", args={"relative_path": "test.xlsx"}, id="proposal")])
+        model.invoke.return_value = AIMessage(content="", tool_calls=[dict(name="propose_workbook_changes", args={"relative_path": "test.xlsx",
+            "changes": {"sheet_name": "Custom demo", "create_sheet": True, "values": [["Item", "Count"], ["Custom item", 3]], "as_table": True}}, id="proposal")])
         for task in ("make an example table in it with some test data",
                      "Create a simple example table containing sample data in test.xlsx",
                      "Add a table with test data in it",

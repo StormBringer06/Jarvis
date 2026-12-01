@@ -57,6 +57,36 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(result.status, "partial")
         self.assertNotIn("unfinished draft", result.text)
 
+    def test_argument_generation_consumes_the_shared_model_budget(self):
+        model = Mock()
+        model.bind_tools.return_value = model
+        selected = AIMessage(content="", tool_calls=[dict(name="calculator", args={}, id="selected")],
+                             additional_kwargs={"argument_generation_required": True})
+        model.invoke.side_effect = [selected, AIMessage(content="4")]
+        model.generate_arguments.return_value = AIMessage(content="", tool_calls=[
+            dict(name="calculator", args={"expression": "2+2"}, id="selected")])
+        result = run_task("Please work out a sum", model, capability="general", budget=Budget(max_models=3))
+        self.assertEqual((result.model_calls, result.tool_calls), (3, 1))
+        self.assertEqual(result.text, "4")
+        model.invoke.side_effect = [selected]
+        model.generate_arguments.reset_mock()
+        result = run_task("Please work out a sum", model, capability="general", budget=Budget(max_models=1))
+        self.assertEqual((result.model_calls, result.tool_calls), (1, 0))
+        model.generate_arguments.assert_not_called()
+
+    def test_generation_fallback_consumes_budget_and_cannot_reset_it(self):
+        model = Mock()
+        model.bind_tools.return_value = model
+        incomplete = AIMessage(content="", response_metadata={"done_reason": "length"},
+                               additional_kwargs={"retry_without_reasoning": True})
+        model.invoke.side_effect = [incomplete, AIMessage(content="Hello.")]
+        result = run_task("Hello", model, capability="general", budget=Budget(max_models=2))
+        self.assertEqual((result.model_calls, result.tool_calls, result.text), (2, 0, "Hello."))
+        self.assertFalse(model.invoke.call_args.kwargs["reasoning"])
+        model.invoke.side_effect = [incomplete]
+        result = run_task("Hello", model, capability="general", budget=Budget(max_models=1))
+        self.assertEqual((result.model_calls, result.tool_calls, result.status), (1, 0, "partial"))
+
     def test_generic_spreadsheet_and_text_requests_are_not_source_tasks(self):
         for task in ("Inspect my spreadsheet", "Summarise notes.txt", "What is a Python dictionary?", "Research cats"):
             self.assertEqual(choose_capability(task), "general")
