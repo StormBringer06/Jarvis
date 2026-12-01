@@ -17,6 +17,8 @@ def cli():
     scope.add_argument("--project", help="Registered project name; does not grant filesystem permission")
     scope.add_argument("--general", action="store_true", help="Do not select a project")
     parser.add_argument("--allow-project-read", action="store_true", help="Authorise reads in the selected project's root for this task")
+    parser.add_argument("--allow-mcp-git", action="store_true", help="Authorise read-only Git MCP; also requires a project read grant")
+    parser.add_argument("--git-view", choices=["status", "diff", "staged", "log", "overview"])
     parser.add_argument("--no-workspace-read", action="store_true", help="Disable general workspace text and workbook readers")
     parser.add_argument("--workbook", help="Relative .xlsx path in the selected project or general workspace")
     parser.add_argument("--sheet", help="Exact worksheet name to preview")
@@ -47,6 +49,8 @@ def cli():
     parser.add_argument("--task", help="Task text; otherwise prompt interactively")
     parser.add_argument("--model", default="qwen3:4b", help="Installed local Ollama model")
     args = parser.parse_args()
+    if args.git_view and (args.capability not in {"auto", "inspect_git"} or args.workbook or args.sheet or args.cell_range or args.url or args.edit_file):
+        parser.error("Use --git-view in a separate Git inspection task")
     edit_action = next(((action, proposal) for action, proposal in [
         ("review", args.review_edit), ("approve", args.approve_edit), ("rollback", args.rollback_edit),
         ("reject", args.reject_edit), ("status", args.edit_status)] if proposal), None)
@@ -67,7 +71,7 @@ def cli():
     if not args.register_project and (args.root or args.description):
         parser.error("--root and --description require --register-project NAME")
     chatting = args.chat or args.session is not None
-    if chatting and args.task is None and (args.workbook or args.sheet or args.cell_range or args.url or edit_options or args.capability != "auto"):
+    if chatting and args.task is None and (args.git_view or args.workbook or args.sheet or args.cell_range or args.url or edit_options or args.capability != "auto"):
         parser.error("Use --task with one-turn workbook, URL or capability options when starting chat")
     if (args.workbook or args.sheet or args.cell_range) and args.capability not in {"auto", "inspect_spreadsheet"}:
         parser.error("Workbook options require --capability auto or inspect_spreadsheet")
@@ -113,6 +117,8 @@ def cli():
         parser.error(error)
     if not chatting and args.allow_project_read and project is None:
         parser.error("--allow-project-read requires a selected project")
+    if not chatting and args.allow_mcp_git and project is None:
+        parser.error("--allow-mcp-git requires a selected project")
     urls = args.url or requested_urls(task or "")
     try:
         web_grants = frozenset(normalise_url(url) for url in urls) if args.allow_web else frozenset()
@@ -124,7 +130,7 @@ def cli():
                        num_predict=700, client_kwargs={"timeout": 120})
     options = dict(capability=args.capability, workbook=args.workbook, sheet=args.sheet,
                    cell_range=args.cell_range, urls=args.url, edit_file=args.edit_file,
-                   old_text=args.old_text, new_text=args.new_text)
+                   old_text=args.old_text, new_text=args.new_text, git_view=args.git_view)
     if chatting:
         mode = "project" if args.project else "general" if args.general else "auto"
         try:
@@ -137,6 +143,8 @@ def cli():
                 session.select("general")
             if args.allow_project_read:
                 session.allow_read()
+            if args.allow_mcp_git:
+                session.allow_mcp_git()
             if args.allow_web:
                 session.allow_web(urls)
             if args.chat or task is None:
@@ -149,10 +157,11 @@ def cli():
         return
     policy = Policy(workspace_read=not args.no_workspace_read,
                     project_read_roots=frozenset([project["root_path"]]) if args.allow_project_read else frozenset(),
-                    web_read_urls=web_grants)
+                    web_read_urls=web_grants,
+                    mcp_git_roots=frozenset([project["root_path"]]) if args.allow_mcp_git else frozenset())
     result = run_task(task, model, project=project, policy=policy, capability=args.capability,
                       workbook=args.workbook, sheet=args.sheet, cell_range=args.cell_range, urls=args.url,
-                      edit_file=args.edit_file, old_text=args.old_text, new_text=args.new_text)
+                      edit_file=args.edit_file, old_text=args.old_text, new_text=args.new_text, git_view=args.git_view)
     save_run(project["id"] if project else None, task, result)
     print_result(result)
 

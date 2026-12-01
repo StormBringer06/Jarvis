@@ -16,6 +16,7 @@ class Effect(StrEnum):
     COMPUTE = "compute"
     WORKSPACE_READ = "workspace_read"
     PROJECT_READ = "project_read"
+    MCP_GIT_READ = "mcp_git_read"
     FILE_WRITE = "file_write"
     COMMAND = "command"
     NETWORK = "network"
@@ -27,6 +28,7 @@ class Policy:
     workspace_read: bool = True
     project_read_roots: frozenset[str] = frozenset()
     web_read_urls: frozenset[str] = frozenset()
+    mcp_git_roots: frozenset[str] = frozenset()
 
     def permits_url(self, url) -> bool:
         from web_tools import normalise_url
@@ -42,6 +44,10 @@ class Policy:
             return self.workspace_read
         if effect == Effect.NETWORK:
             return bool(self.web_read_urls)
+        if effect == Effect.MCP_GIT_READ and root:
+            resolved = str(Path(root).resolve()).casefold()
+            return self.permits(Effect.PROJECT_READ, root) and any(
+                str(Path(grant).resolve()).casefold() == resolved for grant in self.mcp_git_roots)
         if effect == Effect.PROJECT_READ and root:
             resolved = str(Path(root).resolve()).casefold()
             return any(str(Path(grant).resolve()).casefold() == resolved
@@ -96,7 +102,7 @@ class ToolRegistry:
             raise ValueError(f"Duplicate tool: {tool.name}")
         if not isinstance(effect, Effect):
             raise ValueError("A trusted effect classification is required")
-        if effect == Effect.PROJECT_READ and not root:
+        if effect in {Effect.PROJECT_READ, Effect.MCP_GIT_READ} and not root:
             raise ValueError("Project tools require a root")
         self._tools[tool.name] = RegisteredTool(tool, effect, root)
 

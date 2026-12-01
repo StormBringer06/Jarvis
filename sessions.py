@@ -23,6 +23,7 @@ class ChatSession:
     def _clear_grants(self):
         self._read_roots = frozenset()
         self._web_urls = frozenset()
+        self._mcp_git_roots = frozenset()
 
     def select(self, mode, project_name=None):
         project = None
@@ -48,10 +49,20 @@ class ChatSession:
             raise ValueError("Supply the exact HTTPS URLs for the next task")
         self._web_urls = frozenset(normalise_url(url) for url in urls)
 
+    def allow_mcp_git(self):
+        session = get_session(self.session_id)
+        if session["selection_mode"] != "project":
+            raise ValueError("Select a project with /project NAME before granting Git MCP access")
+        project = get_project(session["project_id"])
+        if project is None:
+            raise ValueError("Selected project no longer exists")
+        self._mcp_git_roots = frozenset([project["root_path"]])
+        return project
+
     def run_turn(self, task, **options):
         # Consume before routing/execution, even if a task fails or is ambiguous.
         policy = Policy(workspace_read=self.workspace_read, project_read_roots=self._read_roots,
-                        web_read_urls=self._web_urls)
+                        web_read_urls=self._web_urls, mcp_git_roots=self._mcp_git_roots)
         self._clear_grants()
         session = get_session(self.session_id)
         explicit = get_project(session["project_id"]) if session["selection_mode"] == "project" else None
@@ -77,7 +88,7 @@ class ChatSession:
         project = get_project(session["project_id"]) if session["project_id"] else None
         return (f"Session: {self.session_id}\nMode: {session['selection_mode']}"
                 + (f" | Project: {project['name']} | Root: {project['root_path']}" if project else "")
-                + f"\nNext-task grants: project read={'yes' if self._read_roots else 'no'}, web URLs={len(self._web_urls)}")
+                + f"\nNext-task grants: project read={'yes' if self._read_roots else 'no'}, web URLs={len(self._web_urls)}, Git MCP={'yes' if self._mcp_git_roots else 'no'}")
 
 
 HELP = """/project NAME           Select a project until you switch again
@@ -86,6 +97,7 @@ HELP = """/project NAME           Select a project until you switch again
 /projects               List registered projects and roots
 /register NAME PATH [DESCRIPTION]  Register an existing folder (quote spaces)
 /allow-read             Allow selected-project reads for the next task only
+/allow-mcp-git          Allow read-only Git MCP for the next task; also needs /allow-read
 /allow-web URL [URL...]  Allow exact URLs for the next task only
 /revoke                 Clear pending grants
 /review ID              Review a pending edit and get a fresh approval token
@@ -93,7 +105,7 @@ HELP = """/project NAME           Select a project until you switch again
 /rollback ID            Propose a reverse diff; requires separate approval
 /reject ID              Reject a pending edit
 /edit-status ID         Check/reconcile an edit record
-/task [OPTIONS] -- REQUEST  Run one turn with --workbook/--sheet/--range/--url/--capability
+/task [OPTIONS] -- REQUEST  Run one turn with --workbook/--sheet/--range/--url/--git-view/--capability
 /status                 Show session, scope and pending grants
 /help                   Show commands
 /exit                   Save and leave; resume with --session ID
@@ -118,6 +130,7 @@ def command(session, text):
         parser = TurnParser(add_help=False)
         parser.add_argument("--capability", default="auto", choices=["auto", *CAPABILITIES])
         parser.add_argument("--workbook")
+        parser.add_argument("--git-view", choices=["status", "diff", "staged", "log", "overview"])
         parser.add_argument("--sheet")
         parser.add_argument("--range", dest="cell_range")
         parser.add_argument("--url", dest="urls", action="append", default=[])
@@ -178,6 +191,9 @@ def command(session, text):
     if name == "/allow-read" and not args:
         project = session.allow_read()
         return True, f"Read access to {project['root_path']} is authorised for the next task only."
+    if name == "/allow-mcp-git" and not args:
+        project = session.allow_mcp_git()
+        return True, f"Read-only Git MCP access to {project['root_path']} is authorised for the next task; /allow-read is also required."
     if name == "/allow-web" and args:
         session.allow_web(args)
         return True, "Exact URL grants set for the next task only; include the URLs in your request."

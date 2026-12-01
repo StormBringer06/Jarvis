@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "servers": {
+    "git": {
+      "enabled": true,
+      "profile": "official-git-stdio",
+      "tools": ["git_status", "git_diff_unstaged", "git_diff_staged", "git_log"],
+      "timeout_seconds": 15,
+      "max_output_chars": 6000
+    }
+  }
+}

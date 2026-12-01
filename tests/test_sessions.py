@@ -246,6 +246,27 @@ class SessionTests(unittest.TestCase):
         self.assertIn("Acknowledged", output.getvalue())
         self.assertEqual(len(memory.session_history(session.session_id, None)), 1)
 
+    def test_git_mcp_grants_expire_and_switching_or_resuming_clears_them(self):
+        session = ChatSession(self.model, mode="project", project_id=self.alpha)
+        command(session, "/allow-read")
+        command(session, "/allow-mcp-git")
+        with patch("sessions.run_task", side_effect=lambda *args, **kwargs: self.reply()) as runner:
+            command(session, "/task --git-view status -- Read Git status")
+            policy = runner.call_args.kwargs["policy"]
+            self.assertTrue(policy.mcp_git_roots)
+            self.assertTrue(policy.project_read_roots)
+            self.assertEqual(runner.call_args.kwargs["git_view"], "status")
+            session.run_turn("Next request")
+            self.assertFalse(runner.call_args.kwargs["policy"].mcp_git_roots)
+        session.allow_mcp_git()
+        resumed = ChatSession(self.model, session.session_id)
+        self.assertFalse(resumed._mcp_git_roots)
+        session.select("project", "Beta")
+        self.assertFalse(session._mcp_git_roots)
+        session.select("general")
+        with self.assertRaises(ValueError):
+            session.allow_mcp_git()
+
     def test_unknown_session_never_silently_creates_another(self):
         with self.assertRaises(ValueError):
             ChatSession(self.model, "not-a-session")

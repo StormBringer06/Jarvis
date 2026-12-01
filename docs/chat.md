@@ -91,6 +91,12 @@ Reviewed text-file proposals also work in chat through `/task --edit-file ...
 `/rollback`, `/reject` and `/edit-status` commands. See [editing usage](editing.md).
 Read grants never directly authorise file writes.
 
+Read-only Git MCP inspection uses `/allow-read` plus `/allow-mcp-git`, followed
+by `/task --git-view status -- Read Git status`. Views also include `diff`,
+`staged`, `log` and `overview`. Both grants expire after one task and are cleared
+on switching/resuming. CLI startup supports `--allow-mcp-git` with
+`--allow-project-read`. See [MCP usage and limits](mcp.md).
+
 ## Storage and limits
 
 `chat_sessions` stores identity and selection; `session_turns` links ordered turns

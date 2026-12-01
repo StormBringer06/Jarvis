@@ -22,6 +22,8 @@ shares deterministic selection between chat and single-task execution.
 `editing.py` owns immutable edit proposals, review tokens, backups and replacement;
 `edit_tools.py` exposes proposal preparation, while `edit_actions.py` contains
 human-only review/approval/rollback operations.
+`mcp_adapter.py` owns the reviewed local Git MCP profile; `mcp_config.json`
+selects its read-only tools and limits without accepting arbitrary commands.
 `source_workflow.py` retains the earlier prototype and reusable source explanation
 helpers; its old graph is not the CLI runtime. `source_inspection.py` extracts
 Python syntax facts without executing the inspected code.
@@ -40,6 +42,7 @@ coordinator, not a complete planner for arbitrary multi-step tasks.
 | `completed` / `source_evidence` | Requested source files were inspected and citation locations checked; interpretation remains unverified |
 | `completed` / `spreadsheet_evidence` | Requested workbook metadata/range was read; formulas were not recalculated and cached values are unverified |
 | `completed` / `web_evidence` | Public page text was retrieved with source URLs/time; independent factual verification was not performed |
+| `completed` / `git_evidence` | Local Git status/diffs/history were read through the reviewed MCP profile; code correctness remains unverified |
 | `partial` | Some work could not finish; receipts/evidence and gaps are reported |
 | `needs_input` | More information or an explicit project is required |
 | `needs_permission` | The selected project has no read grant for this task |
@@ -81,6 +84,9 @@ selection grants no network access. Generic writes, shell commands and external
 submissions remain denied. Exact text-file edits can be proposed under a project
 read grant and applied only by the separate human host approval workflow. No
 model tool can approve/apply, and no unrestricted file-write grant is introduced.
+Local Git MCP reads additionally require `--allow-mcp-git` for the same selected
+root. This does not grant general command or network execution. In chat, both
+the Git grant and project read grant expire after the next task.
 
 Per task: at most five dispatched tool calls and six model calls, sequentially.
 An oversized tool batch executes nothing. Rejected calls receive error receipts
@@ -114,10 +120,11 @@ The CLI appends local audit logs; regression tests use temporary databases.
 2. Public HTTPS retrieval and URL-based summaries are implemented. See [web usage
    and limits](web.md). Search, JavaScript and authenticated browsing remain future
    integrations; public reads are separate from external writes.
-3. Add an MCP adapter behind the same registry, with trusted configuration, reviewed
-   servers, explicit effects, timeouts, schemas, and per-server scope/cost checks.
+3. A local Git MCP adapter is implemented behind the same registry, with a pinned
+   server profile, a four-tool read-only allowlist, separate one-task grants,
+   schema checks, exchange deadlines and receipts. See [MCP usage and limits](mcp.md).
    MCP is an interoperability protocol, not a replacement for host permissions.
-   No MCP transport/server is connected by this change.
+   Additional servers require their own reviewed profiles and effect decisions.
 4. Task-bound text-edit approvals, complete diffs, original-byte backups, stale
    checks and separately approved rollback are implemented; see [editing usage](editing.md).
    New files, spreadsheet editing, test/command execution and other side effects

@@ -46,6 +46,8 @@ class Context:
     old_text: str | None = None
     new_text: str | None = None
     session_id: str | None = None
+    git_view: str | None = None
+    mcp_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -310,6 +312,31 @@ def agent(task: str, context: Context) -> TaskResult:
     return TaskResult("general", "partial", "unverified", text, receipts)
 
 
+def inspect_git(task: str, context: Context) -> TaskResult:
+    if context.project is None:
+        return TaskResult("inspect_git", "needs_input", "unverified", "Select a registered Git project first.")
+    if not context.policy.permits(Effect.MCP_GIT_READ, context.project["root_path"]):
+        return TaskResult("inspect_git", "needs_permission", "unverified",
+                          "Git inspection requires both --allow-project-read and --allow-mcp-git for this task.")
+    if context.mcp_error:
+        return TaskResult("inspect_git", "unsupported", "unverified", context.mcp_error)
+    view = context.git_view or ("staged" if re.search(r"\b(?:staged|cached)\b", task, re.I) else
+                               "log" if re.search(r"\b(?:log|commits)\b", task, re.I) else
+                               "diff" if re.search(r"\bdiff\b", task, re.I) else "status")
+    names = {"status": "git_status", "diff": "git_diff_unstaged", "staged": "git_diff_staged", "log": "git_log"}
+    if view not in {*names, "overview"}:
+        return TaskResult("inspect_git", "needs_input", "unverified", "Choose status, diff, staged, log or overview.")
+    chosen = list(names.values()) if view == "overview" else [names[view]]
+    receipts = context.registry.call_batch([dict(name="mcp_" + name, args={}, id=str(uuid4()))
+                                            for name in chosen], context.policy, context.budget)
+    ok = all(r.status == "succeeded" and r.artifact.get("ok") for r in receipts)
+    evidence = any(r.status == "succeeded" and r.artifact.get("ok") for r in receipts)
+    text = "\n\n".join(f"{r.name}:\n{r.content}" for r in receipts)
+    text += "\n\nGit read evidence only; no tests were run and code correctness is unverified."
+    return TaskResult("inspect_git", "completed" if ok else "partial" if evidence else "failed",
+                      "git_evidence" if evidence else "unverified", text)
+
+
 CAPABILITIES = {
     item.name: item for item in [
         Capability("general", "General questions, writing, and bounded registered-tool use", agent),
@@ -318,6 +345,7 @@ CAPABILITIES = {
         Capability("inspect_source", "Read-only source inspection with file/line evidence", inspect_source),
         Capability("inspect_spreadsheet", "Read-only XLSX sheet listing and typed cell/formula previews", inspect_spreadsheet),
         Capability("read_web", "Bounded public HTTPS page reads with source URLs and retrieval evidence", read_web),
+        Capability("inspect_git", "Read-only local Git MCP status, diffs and recent commits", inspect_git),
     ]
 }
 
@@ -331,6 +359,8 @@ def choose_capability(task: str) -> str:
         return "propose_edit"
     if re.search(rf"^\s*(?:please\s+|(?:can|could|would) you\s+)?(?:{actions})\b|\bthen\s+(?:{actions})\b", task, re.I):
         return "general"
+    if re.fullmatch(r"\s*(?:(?:show|read|inspect)\s+)?git\s+(?:status|log|diff)(?:\s+(?:staged|cached))?\s*[?.]?", task, re.I):
+        return "inspect_git"
     if requested_urls(task) and re.search(r"\b(?:read|fetch|open|inspect|retrieve)\b", task, re.I):
         return "read_web"
     if workbook_paths(task) and re.search(r"\b(?:inspect|read|preview|list|show)\b", task, re.I):
@@ -394,7 +424,7 @@ app = workflow.compile()
 
 def run_task(task: str, model, *, project=None, policy=None, capability="auto", budget=None,
              workbook=None, sheet=None, cell_range=None, urls=(), conversation=(),
-             edit_file=None, old_text=None, new_text=None, session_id=None) -> TaskResult:
+             edit_file=None, old_text=None, new_text=None, session_id=None, git_view=None) -> TaskResult:
     if not task.strip() or len(task) > 6000:
         return TaskResult(capability, "needs_input", "unverified", "Provide a task of 1 to 6000 characters.")
     registry = ToolRegistry()
@@ -432,9 +462,24 @@ def run_task(task: str, model, *, project=None, policy=None, capability="auto", 
                     registry.register(tool, Effect.PROJECT_READ, project["root_path"])
         except (ValueError, OSError) as exc:
             return TaskResult(capability, "failed", "unverified", f"Project tools unavailable: {exc}")
+    mcp_error = None
+    if project and resolved_policy.permits(Effect.MCP_GIT_READ, project["root_path"]):
+        try:
+            from mcp_adapter import create_git_tools
+            git_tools = create_git_tools(project["root_path"])
+            if not git_tools:
+                mcp_error = "Git MCP is disabled in host configuration."
+            for tool in git_tools:
+                registry.register(tool, Effect.MCP_GIT_READ, project["root_path"])
+        except (ImportError, ValueError, OSError) as exc:
+            mcp_error = f"Git MCP unavailable: {exc}"
     context = Context(model, resolved_policy, registry, budget if budget is not None else Budget(),
                       project, workbook, sheet, cell_range, tuple(urls), tuple(conversation)[-2:],
-                      edit_file, old_text, new_text, session_id)
+                      edit_file, old_text, new_text, session_id, git_view, mcp_error)
+    if git_view is not None:
+        if capability not in {"auto", "inspect_git"} or any((workbook, sheet, cell_range, urls, edit_file)):
+            return TaskResult("inspect_git", "needs_input", "unverified", "Use Git view options in a separate Git inspection task.")
+        requested = "inspect_git"
     if capability == "auto" and edit_file is None and (workbook or sheet or cell_range):
         requested = "inspect_spreadsheet"
     if capability == "auto" and edit_file is None and not (workbook or sheet or cell_range) and urls:
