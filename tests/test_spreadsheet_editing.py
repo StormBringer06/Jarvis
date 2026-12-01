@@ -122,21 +122,24 @@ class WorkbookEditTests(unittest.TestCase):
 
     def test_reported_request_proposes_using_zero_model_calls(self):
         task = "can you make a table in it with some example data"
-        self.assertEqual(choose_capability(task), "propose_spreadsheet_table")
+        self.assertEqual(choose_capability(task), "general")
         model = Mock()
-        result = run_task(task, model, project=self.project, policy=self.policy, session_id="chat")
+        result = run_task(task, model, project=self.project, policy=self.policy, session_id="chat", capability="propose_spreadsheet_table")
         self.assertEqual(result.status, "needs_approval", result.text)
         self.assertEqual((result.model_calls, result.tool_calls), (0, 2))
         model.invoke.assert_not_called()
         self.assertEqual(self.path.read_bytes(), self.before)
 
     def test_explicit_filename_needs_only_one_tool(self):
-        result = run_task("Add an example table in test.xlsx", Mock(), project=self.project, policy=self.policy)
+        result = run_task("Add an example table in test.xlsx", Mock(), project=self.project, policy=self.policy, capability="propose_spreadsheet_table")
         self.assertEqual(result.status, "needs_approval", result.text)
         self.assertEqual(result.tool_calls, 1)
 
-    def test_sample_table_wording_variations_use_zero_model_calls(self):
+    def test_sample_table_variations_use_model_selected_proposal_tool(self):
+        from langchain_core.messages import AIMessage
         model = Mock()
+        model.bind_tools.return_value = model
+        model.invoke.return_value = AIMessage(content="", tool_calls=[dict(name="propose_example_table", args={"relative_path": "test.xlsx"}, id="proposal")])
         for task in ("make an example table in it with some test data",
                      "Create a simple example table containing sample data in test.xlsx",
                      "Add a table with test data in it",
@@ -145,18 +148,20 @@ class WorkbookEditTests(unittest.TestCase):
             with self.subTest(task=task):
                 result = run_task(task, model, project=self.project, policy=self.policy)
                 self.assertEqual(result.status, "needs_approval", result.text)
-                self.assertEqual(result.model_calls, 0)
+                self.assertEqual(result.model_calls, 1)
                 self.assertEqual(self.path.read_bytes(), self.before)
-        model.invoke.assert_not_called()
+        self.assertEqual(model.invoke.call_count, 5)
 
-    def test_unsupported_table_request_explains_limit_without_model(self):
+    def test_model_can_report_an_unsupported_table_request(self):
+        from langchain_core.messages import AIMessage
         model = Mock()
+        model.bind_tools.return_value = model
+        model.invoke.return_value = AIMessage(content="Custom tables are not supported yet.", additional_kwargs={"jarvis_action": "unsupported"})
         result = run_task("Create a table of 300 people in test.xlsx", model,
                           project=self.project, policy=self.policy)
-        self.assertEqual(result.status, "needs_input")
+        self.assertEqual(result.status, "unsupported")
         self.assertIn("not supported", result.text)
-        self.assertEqual((result.model_calls, result.tool_calls), (0, 0))
-        model.invoke.assert_not_called()
+        self.assertEqual((result.model_calls, result.tool_calls), (1, 0))
         self.assertEqual(self.path.read_bytes(), self.before)
 
     def test_old_workbook_discussion_does_not_block_unrelated_writing(self):
@@ -172,13 +177,13 @@ class WorkbookEditTests(unittest.TestCase):
 
     def test_ambiguous_workbooks_require_a_filename(self):
         (self.folder / "other.xlsx").write_bytes(self.before)
-        result = run_task("Make an example table in it", Mock(), project=self.project, policy=self.policy)
+        result = run_task("Make an example table in it", Mock(), project=self.project, policy=self.policy, capability="propose_spreadsheet_table")
         self.assertEqual(result.status, "needs_input")
         self.assertEqual(self.path.read_bytes(), self.before)
 
     def test_permission_denial_does_not_open_workbook(self):
         with patch("spreadsheet_editing.build_example_table") as build:
-            result = run_task("Make an example table in it", Mock(), project=self.project, policy=Policy())
+            result = run_task("Make an example table in it", Mock(), project=self.project, policy=Policy(), capability="propose_spreadsheet_table")
         self.assertEqual(result.status, "needs_permission")
         build.assert_not_called()
 

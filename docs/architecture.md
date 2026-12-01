@@ -8,6 +8,11 @@ For normal use, the temporary [local chat web app](web-app.md) provides project
 selection, conversations and permission pop-ups. Double-click the `Jarvis` shortcut;
 the terminal CLI remains available for testing and advanced maintenance.
 
+Natural web chat uses [semantic tool selection](semantic-agent.md): the model
+understands the request and selects tools from the scoped registry. The host
+owns permission, budgets and approval. Wording-specific example-table routing
+has been removed. Explicit specialist workflows remain available for testing.
+
 ## Change from the prototype
 
 The universal Planner → Executor → Reviewer loop has been replaced in the CLI by

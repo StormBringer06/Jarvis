@@ -167,3 +167,13 @@ class ToolRegistry:
 
     def call(self, name, args, policy, budget):
         return self.call_batch([dict(name=name, args=args, id=str(uuid4()))], policy, budget)[0]
+
+    def deny_batch(self, calls, reason):
+        """Resolve every ID when a host execution guard stops a whole batch."""
+        results = []
+        for call in calls:
+            entry = self._tools.get(call["name"])
+            results.append(Receipt(call["id"], call["name"], entry.effect.value if entry else "unknown",
+                                   "denied", reason, arguments=dict(call.get("args", {}))))
+        self.history.extend(results)
+        return results

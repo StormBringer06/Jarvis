@@ -6,7 +6,8 @@ arbitrary cell edits remain unsupported.
 
 Ask “What spreadsheets can you see?” or “List spreadsheets” to discover filenames
 in the selected project (or general workspace). This requests read access in the
-web app and uses one tool call with zero model calls. Nested folders are included;
+web app. Normal chat selects tools semantically; the explicit `list_spreadsheets`
+workflow uses one tool call with zero model calls. Nested folders are included;
 protected/hidden/linked paths are excluded. Discovery recognises `.xlsx`, `.xls`,
 `.xlsm`, `.csv`, `.tsv` and `.ods`; only `.xlsx` has the workbook preview workflow.
 It does not open file contents or establish that a named workbook is valid.

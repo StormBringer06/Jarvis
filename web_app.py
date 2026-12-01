@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from capabilities import Effect
-from coordinator import TaskResult
+from coordinator import TaskResult, arithmetic_expression
 from edit_actions import perform_edit_action
 from editing import review_edit
 import memory
@@ -158,9 +158,8 @@ class Application:
 
     @staticmethod
     def local_model():
-        from langchain_ollama import ChatOllama
-        return ChatOllama(model="qwen3:4b", temperature=0, num_ctx=4096, reasoning=False,
-                          num_predict=700, client_kwargs={"timeout": 120})
+        from local_model import LocalAgentModel
+        return LocalAgentModel()
 
     def idle(self):
         if self.active and self.active.status not in {"completed", "failed", "cancelled"}:
@@ -211,7 +210,9 @@ class Application:
     def work(self, job):
         try:
             session = ChatSession(self.model_factory(), job.session_id, workspace_read=False)
-            result = session.run_turn(job.task, permission_gate=job, **job.options)
+            options = dict(job.options)
+            options["capability"] = "inspect_git" if options.get("git_view") else "auto" if arithmetic_expression(job.task) else "general"
+            result = session.run_turn(job.task, permission_gate=job, **options)
             # Writes are host actions: fresh review, exact diff, separate human decision.
             proposals = list(dict.fromkeys(r.artifact["proposal_id"] for r in result.receipts
                 if r.status == "succeeded" and r.artifact.get("kind") == "edit_proposal"))

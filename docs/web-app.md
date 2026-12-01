@@ -21,6 +21,10 @@ existing folder anywhere accessible to your Windows account without granting
 file access. **New chat** starts a separate conversation; **Your chats** resumes
 an existing one. Normal interaction requires no terminal commands.
 
+Natural chat uses [semantic tool selection](semantic-agent.md), including file
+discovery and edit proposals. The model receives the available tool descriptions
+and selects an action; approval is still controlled by the host.
+
 Examples: “Calculate (125 * 48) + 375”, “Read main.py and explain how it works”,
 “Show git status”, “Read https://www.python.org/”, or “Replace the heading in
 notes.txt with Meeting notes”. **Task details** has optional workbook, sheet,

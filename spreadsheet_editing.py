@@ -169,9 +169,10 @@ def review_change(before, after):
 def create_spreadsheet_edit_tools(project_id, session_id=None):
     @tool(response_format="content_and_artifact")
     def propose_example_table(relative_path: str) -> tuple:
-        """Propose a native example table on a NEW worksheet of an existing XLSX.
+        """ONLY propose five fixed sample stationery rows on a NEW XLSX worksheet.
 
         Does not save the file. Separate host approval of the full plan is required.
+        Cannot create custom tables, customer datasets, specified row counts or user-supplied values.
         Existing worksheets are preserved. Only the fixed synthetic sample is supported.
         """
         try:

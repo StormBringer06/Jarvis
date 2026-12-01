@@ -1,7 +1,7 @@
 """CLI for the general coordinator. See docs/architecture.md for capability boundaries."""
 import argparse
 
-from langchain_ollama import ChatOllama
+from local_model import LocalAgentModel
 
 from capabilities import Policy
 from coordinator import CAPABILITIES, run_task
@@ -126,8 +126,7 @@ def cli():
         parser.error(str(exc))
     if args.allow_web and not urls:
         parser.error("--allow-web requires explicit URLs; it does not enable unrestricted browsing")
-    model = ChatOllama(model=args.model, temperature=0, num_ctx=4096, reasoning=False,
-                       num_predict=700, client_kwargs={"timeout": 120})
+    model = LocalAgentModel(model=args.model)
     options = dict(capability=args.capability, workbook=args.workbook, sheet=args.sheet,
                    cell_range=args.cell_range, urls=args.url, edit_file=args.edit_file,
                    old_text=args.old_text, new_text=args.new_text, git_view=args.git_view)

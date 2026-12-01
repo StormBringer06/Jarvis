@@ -216,7 +216,7 @@ class SessionTests(unittest.TestCase):
     def test_cli_registration_listing_and_one_turn_resume(self):
         def invoke(args):
             output = StringIO()
-            with patch("sys.argv", ["main.py", *args]), patch("main.ChatOllama", return_value=self.model), redirect_stdout(output):
+            with patch("sys.argv", ["main.py", *args]), patch("main.LocalAgentModel", return_value=self.model), redirect_stdout(output):
                 main.cli()
             return output.getvalue()
         self.assertIn("Alpha", invoke(["--list-projects"]))
@@ -231,7 +231,7 @@ class SessionTests(unittest.TestCase):
         output = StringIO()
         with patch("sys.argv", ["main.py", "--chat", "--general"]), \
              patch("sys.stdin", StringIO("2+2\n3+4\n/exit\n")), \
-             patch("main.ChatOllama", return_value=self.model), redirect_stdout(output):
+             patch("main.LocalAgentModel", return_value=self.model), redirect_stdout(output):
             main.cli()
         session = memory.list_sessions()[0]
         self.assertEqual([turn["result"] for turn in memory.session_history(session["id"], None)], ["4", "7"])
@@ -241,7 +241,7 @@ class SessionTests(unittest.TestCase):
         session = ChatSession(self.model, mode="general")
         output = StringIO()
         with patch("sys.argv", ["main.py", "--session", session.session_id, "--task", "Compare Alpha and Beta"]), \
-             patch("main.ChatOllama", return_value=self.model), redirect_stdout(output):
+             patch("main.LocalAgentModel", return_value=self.model), redirect_stdout(output):
             main.cli()
         self.assertIn("Acknowledged", output.getvalue())
         self.assertEqual(len(memory.session_history(session.session_id, None)), 1)

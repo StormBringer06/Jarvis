@@ -57,6 +57,11 @@ class WebAppTests(unittest.TestCase):
             dict(name="read_project_file", args={"relative_path": "notes.txt"}, id=f"read-{i}") for i in range(count)]),
             AIMessage(content="The file says original.")]
 
+    def script_table(self):
+        self.model.invoke.side_effect = [
+            AIMessage(content="", tool_calls=[dict(name="list_spreadsheets", args={}, id="discover")]),
+            AIMessage(content="", tool_calls=[dict(name="propose_example_table", args={"relative_path": "test.xlsx"}, id="proposal")])]
+
     def test_arithmetic_needs_neither_permission_nor_model(self):
         job = self.start("2 + 2")
         snapshot = self.finish(job)
@@ -65,19 +70,19 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(memory.get_session(job.session_id)["title"], "2 + 2")
         self.model.invoke.assert_not_called()
 
-    def test_spreadsheet_discovery_requests_access_then_lists_without_model(self):
+    def test_semantic_spreadsheet_discovery_requests_access(self):
         self.project()
         (self.root / "test.xlsx").write_bytes(b"Listing must not parse workbook contents")
+        self.model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="list_spreadsheets", args={}, id="discover")]), AIMessage(content="The workbook is test.xlsx.")]
         job = self.start("what spreadsheets can you see")
         request = self.pending(job, "project_read")
         self.assertEqual(request["scope"], str(self.root))
-        self.model.invoke.assert_not_called()
+        self.model.invoke.assert_called_once()
         job.decide(request["id"], True)
         result = self.finish(job)
-        self.assertEqual(result["result"]["status"], "completed")
+        self.assertEqual(result["result"]["status"], "answered")
         self.assertIn("test.xlsx", result["result"]["text"])
-        self.assertEqual((result["result"]["tool_calls"], result["result"]["model_calls"]), (1, 0))
-        self.model.invoke.assert_not_called()
+        self.assertEqual((result["result"]["tool_calls"], result["result"]["model_calls"]), (1, 2))
 
     def test_workbook_example_table_uses_read_and_write_popups(self):
         from openpyxl import Workbook, load_workbook
@@ -88,6 +93,7 @@ class WebAppTests(unittest.TestCase):
         workbook.save(path)
         workbook.close()
         before = path.read_bytes()
+        self.script_table()
         job = self.start("make an example table in it with some test data")
         request = self.pending(job, "project_read")
         job.decide(request["id"], True)
@@ -103,7 +109,7 @@ class WebAppTests(unittest.TestCase):
         self.addCleanup(workbook.close)
         self.assertEqual(workbook["Sheet"]["A1"].value, "Keep this")
         self.assertEqual(workbook["Example data"]["A2"].value, "Notebook")
-        self.model.invoke.assert_not_called()
+        self.assertEqual(self.model.invoke.call_count, 2)
 
     def test_denying_workbook_popup_preserves_file(self):
         from openpyxl import Workbook
@@ -113,6 +119,7 @@ class WebAppTests(unittest.TestCase):
         workbook.save(path)
         workbook.close()
         before = path.read_bytes()
+        self.script_table()
         job = self.start("Make an example table in it")
         request = self.pending(job, "project_read")
         job.decide(request["id"], True)
@@ -287,6 +294,7 @@ class WebAppTests(unittest.TestCase):
             """Fixture Git status."""
             return "Fixture status", {"ok": True, "kind": "mcp_git"}
         self.project()
+        self.model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="mcp_git_status", args={}, id="git")]), AIMessage(content="Fixture status.")]
         with patch("mcp_adapter.create_git_tools", return_value=[mcp_git_status]):
             job = self.start("git status")
             read = self.pending(job, "project_read")
@@ -296,7 +304,7 @@ class WebAppTests(unittest.TestCase):
             job.decide(git["id"], True)
             result = self.finish(job)
         self.assertEqual(result["result"]["tool_calls"], 1)
-        self.assertEqual(result["result"]["model_calls"], 0)
+        self.assertEqual(result["result"]["model_calls"], 2)
         self.assertEqual([event["effect"] for event in job.events], ["project_read", "mcp_git_read"])
 
     def test_web_read_is_paused_before_fetch_and_bound_to_exact_url(self):

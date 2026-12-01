@@ -32,9 +32,11 @@ rows, filter buttons, banded rows and a frozen header. All data is synthetic.
 The original active worksheet/view is retained; select the new tab to see the
 table. No formulas are added, evaluated or recalculated.
 
-This request needs zero model calls: one proposal tool when the filename is
-explicit, or discovery plus proposal when it is omitted. Existing project grants
-and budgets apply. A generation-budget error is not the fallback for this path.
+Normal web chat uses semantic model decisions to discover filenames, select the
+proposal tool and check its scope. No particular wording is required. The explicit
+CLI `propose_spreadsheet_table` capability remains a zero-model testing workflow:
+one proposal tool with a filename, or discovery plus proposal without one.
+Existing project grants and budgets apply in both workflows.
 
 ## Preservation and limits
 
