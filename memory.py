@@ -5,6 +5,7 @@ from dataclasses import asdict
 from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
+from uuid import uuid4
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -78,9 +79,34 @@ def init_database():
                 FOREIGN KEY (run_id) REFERENCES task_runs(id)
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                selection_mode TEXT NOT NULL CHECK(selection_mode IN ('auto', 'project', 'general')),
+                project_id INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS session_turns (
+                session_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                project_id INTEGER,
+                run_id TEXT NOT NULL UNIQUE,
+                PRIMARY KEY (session_id, sequence),
+                FOREIGN KEY (session_id) REFERENCES chat_sessions(id),
+                FOREIGN KEY (run_id) REFERENCES task_runs(id)
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS session_scope ON session_turns(session_id, project_id, sequence)")
 
 
 def register_project(name, description, root_path):
+    name = name.strip()
+    if not name or len(name) > 80 or not name.isprintable():
+        raise ValueError("Use a printable project name of 1 to 80 characters")
     root = Path(root_path).expanduser().resolve()
 
     if not root.is_dir():
@@ -89,7 +115,10 @@ def register_project(name, description, root_path):
         )
 
     with connect() as conn:
-        conn.execute("""
+        conn.execute("BEGIN IMMEDIATE")
+        if any(row[0].casefold() == name.casefold() for row in conn.execute("SELECT name FROM projects")):
+            raise ValueError("A project with that name already exists")
+        cursor = conn.execute("""
             INSERT INTO projects
                 (name, description, root_path, created_at)
             VALUES (?, ?, ?, ?)
@@ -99,6 +128,7 @@ def register_project(name, description, root_path):
             str(root),
             datetime.now(timezone.utc).isoformat()
         ))
+        return cursor.lastrowid
 
 
 def list_projects():
@@ -179,7 +209,11 @@ def get_recent_tasks(project_id, limit=5):
 def save_run(project_id, task, result):
     """Audit log only. Model answers are not automatically promoted to durable knowledge."""
     with connect() as conn:
-        conn.execute("""
+        _insert_run(conn, project_id, task, result)
+
+
+def _insert_run(conn, project_id, task, result):
+    conn.execute("""
             INSERT INTO task_runs
                 (id, project_id, task, capability, status, verification, result,
                  model_calls, tool_calls, created_at)
@@ -187,6 +221,74 @@ def save_run(project_id, task, result):
         """, (result.run_id, project_id, task, result.capability, result.status,
               result.verification, result.text, result.model_calls, result.tool_calls,
               datetime.now(timezone.utc).isoformat()))
-        conn.executemany("INSERT INTO tool_events (run_id, sequence, receipt_json) VALUES (?, ?, ?)",
+    conn.executemany("INSERT INTO tool_events (run_id, sequence, receipt_json) VALUES (?, ?, ?)",
                          [(result.run_id, index, json.dumps(asdict(receipt)))
                           for index, receipt in enumerate(result.receipts)])
+
+
+def create_session(title="Chat session", mode="auto", project_id=None):
+    _validate_selection(mode, project_id)
+    session_id, now = str(uuid4()), datetime.now(timezone.utc).isoformat()
+    with connect() as conn:
+        conn.execute("INSERT INTO chat_sessions VALUES (?, ?, ?, ?, ?, ?)",
+                     (session_id, title.strip()[:80] or "Chat session", mode, project_id, now, now))
+    return session_id
+
+
+def get_session(session_id):
+    with connect() as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_sessions(limit=20):
+    with connect() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""SELECT s.*, p.name AS project_name FROM chat_sessions s
+            LEFT JOIN projects p ON p.id = s.project_id ORDER BY s.updated_at DESC LIMIT ?""", (limit,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _validate_selection(mode, project_id):
+    if mode not in {"auto", "project", "general"}:
+        raise ValueError("Unknown project selection mode")
+    if mode == "project":
+        if project_id is None or get_project(project_id) is None:
+            raise ValueError("Select a registered project")
+    elif project_id is not None:
+        raise ValueError("Only explicit project mode can retain a selected project")
+
+
+def select_session_project(session_id, mode, project_id=None):
+    _validate_selection(mode, project_id)
+    with connect() as conn:
+        cursor = conn.execute("UPDATE chat_sessions SET selection_mode=?, project_id=?, updated_at=? WHERE id=?",
+                              (mode, project_id, datetime.now(timezone.utc).isoformat(), session_id))
+        if cursor.rowcount != 1:
+            raise ValueError("Unknown session")
+
+
+def save_session_turn(session_id, project_id, task, result):
+    """Commit the run, receipts and turn link atomically; permissions are never stored."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM chat_sessions WHERE id=?", (session_id,)).fetchone() is None:
+            raise ValueError("Unknown session")
+        sequence = conn.execute("SELECT COALESCE(MAX(sequence), 0)+1 FROM session_turns WHERE session_id=?",
+                                (session_id,)).fetchone()[0]
+        _insert_run(conn, project_id, task, result)
+        conn.execute("INSERT INTO session_turns VALUES (?, ?, ?, ?)", (session_id, sequence, project_id, result.run_id))
+        conn.execute("UPDATE chat_sessions SET updated_at=? WHERE id=?", (datetime.now(timezone.utc).isoformat(), session_id))
+
+
+def session_history(session_id, project_id, limit=2):
+    """Return only this session's selected-scope turns, oldest first, with small excerpts."""
+    with connect() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""SELECT r.task, r.result, r.status, r.verification
+            FROM session_turns t JOIN task_runs r ON r.id=t.run_id
+            WHERE t.session_id=? AND t.project_id IS ? ORDER BY t.sequence DESC LIMIT ?""",
+            (session_id, project_id, min(max(limit, 0), 2))).fetchall()
+    return [dict(task=row["task"][:300], result=row["result"][:600], status=row["status"],
+                 verification=row["verification"]) for row in reversed(rows)]

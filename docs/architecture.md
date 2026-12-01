@@ -17,6 +17,8 @@ and gives a misleading common `approved` flag.
 `spreadsheet_tools.py` supplies bounded read-only XLSX metadata and cell previews;
 `scoped_files.py` shares path restrictions with source-file tools.
 `web_tools.py` handles bounded public HTTPS reads with exact per-task URL grants.
+`sessions.py` owns persistent chat and next-task grants; `project_selection.py`
+shares deterministic selection between chat and single-task execution.
 `source_workflow.py` retains the earlier prototype and reusable source explanation
 helpers; its old graph is not the CLI runtime. `source_inspection.py` extracts
 Python syntax facts without executing the inspected code.
@@ -48,6 +50,8 @@ rows are excluded from recent project memory. Run logs and tool receipts are
 stored separately in `task_runs` and `tool_events` under the ignored `data/` folder.
 The general agent receives bounded selected-project metadata and summary as
 untrusted reference; past run outputs are not automatically injected as facts.
+Chat additionally supplies two short previous turns from the same session and
+project scope, labelled as potentially mistaken conversational reference.
 
 ## Permissions
 
@@ -62,7 +66,9 @@ recognises unambiguous registered project names. Multiple matches require explic
 selection; an active project does not override unrelated tasks. Description-based
 LLM routing from `router.py` remains experimental and is not used to grant access.
 
-`--allow-project-read` grants reads only in the selected root for this invocation.
+`--allow-project-read` grants reads only in the selected root for a single task.
+In chat, next-task grants expire after the turn and are cleared on switching or
+resuming; conversation persistence never restores permission.
 General workspace `.txt` and `.xlsx` reads are available without a project and can be disabled
 with `--no-workspace-read`. Workspace files are not exposed when a project is
 selected. Web reads require `--allow-web` and exact user-supplied URLs; project
@@ -80,6 +86,7 @@ From PowerShell in the project directory:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py --list-capabilities
+.\.venv\Scripts\python.exe main.py --chat
 .\.venv\Scripts\python.exe main.py --task "Calculate (125 * 48) + 375"
 .\.venv\Scripts\python.exe main.py --general --task "Explain Python dictionaries"
 .\.venv\Scripts\python.exe main.py --project Jarvis --allow-project-read --task "Read main.py, memory.py and router.py and explain routing and memory retrieval"
@@ -107,8 +114,10 @@ The CLI appends local audit logs; regression tests use temporary databases.
    No MCP transport/server is connected by this change.
 4. Add task-bound approvals for writes/tests/commands, checked against a concrete
    operation, root, arguments and content hash, with backups and verification.
-5. Add session IDs and LangGraph checkpoints, then a persistent chat UI. Keep
-   execution checkpoints, audit history, and curated long-term memory separate.
+5. Session IDs, resumable terminal chat, scoped turn history and project-management
+   commands are implemented; see [chat usage](chat.md). A browser UI and mid-tool
+   LangGraph checkpoints remain future work. Execution state, conversation history,
+   audit records and curated knowledge stay separate.
 6. Expand planning/delegation only when representative end-to-end evaluations
    justify it. Benchmark model/tool choices against arithmetic, source inspection,
    spreadsheet, research, ambiguity, permissions, and failure-recovery tasks.

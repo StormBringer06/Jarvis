@@ -1,0 +1,106 @@
+# Persistent chat and project management
+
+Completed chat turns now survive restarting Jarvis. They retain their project,
+execution receipts and verification labels; conversation is not automatically
+promoted to verified knowledge.
+
+## Start and resume
+
+```powershell
+.\.venv\Scripts\python.exe main.py --chat --session-title "Everyday work"
+.\.venv\Scripts\python.exe main.py --chat --project Jarvis
+.\.venv\Scripts\python.exe main.py --list-sessions
+.\.venv\Scripts\python.exe main.py --session SESSION_ID
+.\.venv\Scripts\python.exe main.py --session SESSION_ID --task "Explain the previous answer further"
+```
+
+The full session ID is printed at startup; `--list-sessions` shows the 20 most
+recent sessions. `/exit`, Ctrl+C and end-of-input leave completed turns saved.
+An interrupted task is not automatically resumed. `--chat --task "..."` runs an
+initial turn and continues interactively. `--session ID --task "..."` runs one
+turn and exits unless `--chat` is also given.
+
+## Projects and external folders
+
+Register an existing folder without a Python helper:
+
+```powershell
+.\.venv\Scripts\python.exe main.py --register-project Finances --root "C:\Users\bened\Documents\Finances" --description "Personal spreadsheets"
+.\.venv\Scripts\python.exe main.py --list-projects
+```
+
+Within chat:
+
+```text
+/register Finances "C:\Users\bened\Documents\Finances" "Personal spreadsheets"
+/projects
+/project Finances
+/general
+/auto
+```
+
+Registration grants no file access and does not change selection. The folder must
+exist; names are checked without case distinctions to prevent ambiguous duplicates.
+`/project NAME` pins the conversation until you switch. Requests naming another
+registered project require a real switch rather than silently using the wrong
+root. `/general` excludes project history. `/auto` matches registered names for
+each task independently; unrelated requests use General scope. Use `/project`
+for project follow-ups without repeating the name.
+
+Returning to a project restores its own recent conversation from this session.
+Other projects, General turns and other sessions are excluded.
+
+## One-task permissions and options
+
+```text
+/project Jarvis
+/allow-read
+Read main.py and explain the entry point
+
+/allow-web https://www.python.org/
+Summarise https://www.python.org/
+
+/status
+/revoke
+```
+
+Read and exact-URL grants are consumed by the next task, including failed or
+ambiguous tasks. Switching project/mode clears them; resuming never restores
+them. The model, retrieved content and stored conversation cannot issue host
+commands. Existing `--allow-project-read`/`--allow-web` flags can grant the first
+task when starting/resuming. General workspace reads remain enabled by default;
+reapply `--no-workspace-read` on startup/resume when desired.
+
+Use `/task` for one turn with workbook/range/URL/capability options. Put `--`
+before its request:
+
+```text
+/project Finances
+/allow-read
+/task --workbook "Budget.xlsx" --sheet "Expenses" --range A1:D10 -- Preview these cells
+
+/allow-web https://www.python.org/
+/task --capability general --url https://www.python.org/ -- Summarise this page
+```
+
+Workbook/URL options do not carry into later turns. Grant commands are separate
+from `/task`. `/help` lists all commands.
+
+## Storage and limits
+
+`chat_sessions` stores identity and selection; `session_turns` links ordered turns
+to existing `task_runs` and `tool_events`. The run, receipts and turn commit
+atomically. Existing registry/history rows are preserved. Data stays in the
+ignored local `data/jarvis.db`. Session state never stores permission grants.
+
+The general model receives only the two most recent turns in this session and
+scope: up to 300 request characters and 600 reply characters per turn. They are
+labelled as potentially mistaken reference, not fresh evidence or permission.
+Older turns remain stored but are not automatically retrieved. Source/file tools
+still collect fresh evidence. Previously read content may remain in its project's
+transcript after a grant expires; expiry prevents new reads, not saved history.
+
+This increment provides conversational persistence, not semantic memory, a
+browser UI, multi-user accounts or mid-tool LangGraph checkpoint recovery. Use
+one interactive process per session. Execution checkpoints and curated knowledge
+remain separate future work.
