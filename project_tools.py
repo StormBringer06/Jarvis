@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 from langchain_core.tools import tool
+from source_inspection import python_evidence
 
 ALLOWED_EXTENSIONS = {
     ".py", ".js", ".jsx", ".ts", ".tsx",
@@ -105,6 +106,33 @@ def create_project_tools(project_root: str):
                 break
 
         return "\n".join(files) or "No readable files found"
+
+    @tool(response_format="content_and_artifact")
+    def inspect_python_file(relative_path: str, query: str) -> tuple:
+        """Inspect Python structure relevant to a question, including bottom-of-file code.
+
+        Parses the whole file without running it. Returns selected static facts
+        with exact source lines, not full bodies or runtime verification.
+        """
+        try:
+            path = safe_path(relative_path)
+            if path.suffix.casefold() != ".py":
+                raise ValueError("Only Python files support structural inspection")
+            if len(query) > 2000:
+                raise ValueError("Inspection query too long")
+            with path.open("rb") as stream:
+                raw = stream.read(MAX_FILE_BYTES + 1)
+            if len(raw) > MAX_FILE_BYTES:
+                raise ValueError("File too large")
+            text = raw.decode("utf-8-sig")
+            content, lines = python_evidence(text, query)
+            relative = path.relative_to(root).as_posix()
+            artifact = dict(ok=True, path=relative, kind="python_structure", lines=lines,
+                            total_lines=len(text.splitlines()), complete=False)
+            return (f"{relative} - selected static facts from full-file parsing; "
+                    "not full bodies or runtime verification:\n" + (content or "No function/graph facts found."), artifact)
+        except (ValueError, OSError, UnicodeError, SyntaxError, RecursionError) as exc:
+            return f"File error: {exc}", {"ok": False}
 
     @tool(response_format="content_and_artifact")
     def read_project_file(relative_path: str, start_line: int = 1,
@@ -211,5 +239,6 @@ def create_project_tools(project_root: str):
     return [
         list_project_files,
         read_project_file,
+        inspect_python_file,
         search_project_files
     ]

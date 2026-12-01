@@ -123,6 +123,9 @@ class InspectionTests(unittest.TestCase):
                      ".env.txt", ".VENV/hidden.py", "binary.py", "missing.py", "main.py:stream"):
             with self.subTest(path=path):
                 self.assertFalse(self.read(path).artifact["ok"])
+                result = self.tools["inspect_python_file"].invoke(
+                    self.call("inspect_python_file", {"relative_path": path, "query": "routing"}))
+                self.assertFalse(result.artifact["ok"])
         listing = self.tools["list_project_files"].invoke({})
         self.assertNotIn("hidden.py", listing)
         self.assertNotIn("credentials.json", listing)
@@ -151,7 +154,10 @@ class InspectionTests(unittest.TestCase):
 
     def test_graph_reads_even_when_executor_never_requests_tools(self):
         model = Mock()
-        model.invoke.return_value = AIMessage(content="Summary based on inspected excerpts.")
+        model.with_structured_output.return_value = model
+        model.invoke.side_effect = [main.SourceAnswer(points=[point], limitations=["Static evidence only."])
+            for point in [main.SourcePoint(explanation="Routing returns planner", file="main.py", line=2),
+                          main.SourcePoint(explanation="Memory module comment", file="memory.py", line=1)]]
         model.bind_tools.return_value = model
         with patch.object(main, "llm", model), patch.object(main, "get_recent_tasks", return_value=[]), \
              patch.object(main, "review_llm") as review:
