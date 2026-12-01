@@ -147,7 +147,7 @@ def command(session, text):
                              or options["capability"] not in {"auto", "propose_edit"}):
             raise ValueError("Use --edit-file, --find and --replace together, in a separate edit task")
         workbook = options["workbook"] or options["sheet"] or options["cell_range"]
-        if workbook and (options["urls"] or options["capability"] not in {"auto", "inspect_spreadsheet"}):
+        if workbook and (options["urls"] or options["capability"] not in {"auto", "inspect_spreadsheet", "propose_spreadsheet_table"}):
             raise ValueError("Workbook options require spreadsheet inspection and a separate task from URLs")
         if options["urls"] and options["capability"] not in {"auto", "read_web", "general"}:
             raise ValueError("URL options require auto, read_web or general")

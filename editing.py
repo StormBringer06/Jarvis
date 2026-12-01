@@ -60,19 +60,23 @@ def _project(project_id):
 
 def _snapshot(root, relative_path):
     path = resolve_read_path(root, relative_path)
-    if path.suffix.casefold() not in ALLOWED_EXTENSIONS or not path.is_file():
-        raise ValueError("Only existing supported text/source files can be edited")
+    workbook = path.suffix.casefold() == ".xlsx"
+    if path.suffix.casefold() not in ALLOWED_EXTENSIONS | {".xlsx"} or not path.is_file():
+        raise ValueError("Only existing supported text/source files and XLSX workbooks can be edited")
     if not relative_path.isprintable():
         raise ValueError("Use a printable relative filename")
     with path.open("rb") as stream:
         metadata = os.fstat(stream.fileno())
-        data = stream.read(MAX_BYTES + 1)
+        limit = 2 * 1024 * 1024 if workbook else MAX_BYTES
+        data = stream.read(limit + 1)
     if metadata.st_nlink != 1:
         raise ValueError("Hard-linked files are not supported for editing")
     if not metadata.st_mode & stat.S_IWRITE:
         raise ValueError("Read-only files are not supported for editing")
-    if len(data) > MAX_BYTES:
-        raise ValueError("File exceeds the 100000-byte edit limit")
+    if len(data) > limit:
+        raise ValueError(f"File exceeds the {limit}-byte edit limit")
+    if workbook:
+        return path, data, metadata
     text = data.decode("utf-8-sig")
     if "\x00" in text:
         raise ValueError("Binary content is unsupported")
@@ -83,6 +87,11 @@ def _snapshot(root, relative_path):
 
 
 def _checks(path, data, syntax=True):
+    if path.suffix.casefold() == ".xlsx":
+        from spreadsheet_editing import package
+        package(data)
+        return ["Bounded XLSX package and metadata XML validation", "Exact reviewed table-addition/backup bytes",
+                "Existing worksheet parts preserved; Excel application behaviour is not certified"]
     if len(data) > MAX_BYTES or b"\x00" in data:
         raise ValueError("Replacement is too large or contains binary content")
     text = data.decode("utf-8-sig")
@@ -117,6 +126,9 @@ def _display(text):
 
 
 def _diff(row):
+    if Path(row["relative_path"]).suffix.casefold() == ".xlsx":
+        from spreadsheet_editing import review_change
+        return review_change(row["before_data"], row["after_data"])
     before = _display(row["before_data"].decode("utf-8-sig"))
     after = _display(row["after_data"].decode("utf-8-sig"))
     lines = difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
@@ -206,8 +218,10 @@ def review_edit(proposal_id, project_id, session_id=None):
                      (sha256(token.encode()).hexdigest(), row["fingerprint"], proposal_id))
         _event(conn, proposal_id, "reviewed", row["fingerprint"])
     newline = "CRLF" if b"\r\n" in row["before_data"] else "CR" if b"\r" in row["before_data"] else "LF"
+    format_note = ("Format: XLSX (OOXML); review all new cells and table details below.\n" if Path(row["relative_path"]).suffix.casefold() == ".xlsx" else
+                   f"Encoding: UTF-8{' with BOM' if row['before_data'].startswith(bytes.fromhex('efbbbf')) else ''}; original line endings: {newline}\n")
     return (f"Proposal: {proposal_id}\nOperation: {row['operation']}\nTarget: {_display(row['root'])} / {row['relative_path']}\n"
-            f"Encoding: UTF-8{' with BOM' if row['before_data'].startswith(bytes.fromhex('efbbbf')) else ''}; original line endings: {newline}\n"
+            + format_note +
             f"Before SHA-256: {sha256(row['before_data']).hexdigest()}\nAfter SHA-256: {sha256(row['after_data']).hexdigest()}\n"
             f"Checks: {', '.join(json.loads(row['checks_json']))}\nExpires: {row['expires_at']}\n\n"
             + _diff(row) + f"\nApproval token: {token}\nNo file has been changed. "
@@ -280,7 +294,12 @@ def edit_status(proposal_id, project_id, session_id=None):
             if state == "applied" and row["operation"] == "rollback":
                 conn.execute("UPDATE edit_proposals SET state='rolled_back' WHERE id=?", (row["parent_id"],))
             row["state"] = state
-    return dict(proposal_id=proposal_id, state=row["state"], path=row["relative_path"],
+    details = {}
+    if Path(row["relative_path"]).suffix.casefold() == ".xlsx" and row["operation"] == "edit":
+        from spreadsheet_editing import build_example_table
+        _, plan = build_example_table(row["before_data"])
+        details = dict(worksheet=plan["sheet"], table=plan["table"], cell_range=plan["range"])
+    return dict(proposal_id=proposal_id, state=row["state"], path=row["relative_path"], **details,
                 operation=row["operation"], before_sha256=sha256(row["before_data"]).hexdigest(),
                 after_sha256=sha256(row["after_data"]).hexdigest())
 

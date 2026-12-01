@@ -73,8 +73,8 @@ def cli():
     chatting = args.chat or args.session is not None
     if chatting and args.task is None and (args.git_view or args.workbook or args.sheet or args.cell_range or args.url or edit_options or args.capability != "auto"):
         parser.error("Use --task with one-turn workbook, URL or capability options when starting chat")
-    if (args.workbook or args.sheet or args.cell_range) and args.capability not in {"auto", "inspect_spreadsheet"}:
-        parser.error("Workbook options require --capability auto or inspect_spreadsheet")
+    if (args.workbook or args.sheet or args.cell_range) and args.capability not in {"auto", "inspect_spreadsheet", "propose_spreadsheet_table"}:
+        parser.error("Workbook options require auto, inspect_spreadsheet or propose_spreadsheet_table")
     if args.url and (args.workbook or args.sheet or args.cell_range):
         parser.error("Use workbook options and URL options in separate tasks")
     if args.url and args.capability not in {"auto", "read_web", "general"}:

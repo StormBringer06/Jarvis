@@ -18,8 +18,11 @@ def perform_edit_action(action, proposal_id, project_id, session_id=None, token=
                 raise ValueError("Review the proposal and supply its approval token")
             data = approve_edit(proposal_id, token, project_id, session_id)
             ok = data["state"] == "applied"
+            workbook_note = (f"New worksheet: {data['worksheet']} | Table: {data['table']} | Cells: {data['cell_range']}\n"
+                             if "worksheet" in data else "")
             result = TaskResult("apply_edit", "completed" if ok else "failed", "file_write_evidence" if ok else "unverified",
                 f"Proposal {proposal_id}: {data['state']}.\nFile: {data['path']}\n"
+                + workbook_note +
                 f"Written SHA-256: {data['after_sha256']}\nOriginal bytes retained in the private backup record.\n"
                 "Byte verification and supported syntax checks only; no runtime tests were executed.")
         elif action == "rollback":

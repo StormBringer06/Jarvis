@@ -1,5 +1,9 @@
 # Read-only spreadsheet inspection
 
+For the first reviewed write capability, see [example table additions](spreadsheet-editing.md).
+It adds a native table on a new worksheet after a separate write approval;
+arbitrary cell edits remain unsupported.
+
 Ask “What spreadsheets can you see?” or “List spreadsheets” to discover filenames
 in the selected project (or general workspace). This requests read access in the
 web app and uses one tool call with zero model calls. Nested folders are included;

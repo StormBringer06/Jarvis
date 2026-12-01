@@ -79,6 +79,48 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual((result["result"]["tool_calls"], result["result"]["model_calls"]), (1, 0))
         self.model.invoke.assert_not_called()
 
+    def test_workbook_example_table_uses_read_and_write_popups(self):
+        from openpyxl import Workbook, load_workbook
+        self.project()
+        path = self.root / "test.xlsx"
+        workbook = Workbook()
+        workbook.active["A1"] = "Keep this"
+        workbook.save(path)
+        workbook.close()
+        before = path.read_bytes()
+        job = self.start("can you make a table in it with some example data")
+        request = self.pending(job, "project_read")
+        job.decide(request["id"], True)
+        change = self.pending(job, "file_write")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIn("ADD worksheet: Example data", change["detail"])
+        self.assertIn("Example data!D6", change["detail"])
+        job.decide(change["id"], True)
+        result = self.finish(job)
+        self.assertEqual(result["result"]["status"], "completed", result)
+        self.assertIn("New worksheet: Example data", result["result"]["text"])
+        workbook = load_workbook(path)
+        self.addCleanup(workbook.close)
+        self.assertEqual(workbook["Sheet"]["A1"].value, "Keep this")
+        self.assertEqual(workbook["Example data"]["A2"].value, "Notebook")
+        self.model.invoke.assert_not_called()
+
+    def test_denying_workbook_popup_preserves_file(self):
+        from openpyxl import Workbook
+        self.project()
+        path = self.root / "test.xlsx"
+        workbook = Workbook()
+        workbook.save(path)
+        workbook.close()
+        before = path.read_bytes()
+        job = self.start("Make an example table in it")
+        request = self.pending(job, "project_read")
+        job.decide(request["id"], True)
+        change = self.pending(job, "file_write")
+        job.decide(change["id"], False)
+        self.finish(job)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_tool_waits_for_approval_then_continues_same_run(self):
         self.project()
         self.script_read(2)
