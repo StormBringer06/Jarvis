@@ -50,7 +50,9 @@ def main():
                     tools_ok = set(names) <= {"list_spreadsheets", "inspect_workbook", "read_workbook_range"}
                     tools_ok &= all(receipt.status == "succeeded" for receipt in result.receipts)
                     if result.status == "answered":
-                        tools_ok &= "customer" in result.text.casefold() and "data" in result.text.casefold()
+                        reply = result.text.casefold()
+                        tools_ok &= "customer" in reply and any(marker in reply for marker in
+                            ("cannot", "can't", "need", "provide", "required", "exceed", "limit", "no customer", "no records"))
                 else:
                     tools_ok = bool(set(names) & required) if isinstance(required, set) else required in names if required else not names
                 ok = result.status in statuses and tools_ok

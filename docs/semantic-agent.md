@@ -15,6 +15,8 @@ through bounded semantic decisions:
 
 1. Infer the user's objective, then select a tool, answer, clarification or
    unsupported-capability response in one schema-constrained model decision.
+   One action enum contains those response choices and the available tool names;
+   there is no separate tool field that could contradict the action.
    Tool names and descriptions come from host registrations. When a selected
    tool needs inputs, a second schema-constrained call constructs its arguments
    using only that tool's full schema. No action is inferred by scraping prose.

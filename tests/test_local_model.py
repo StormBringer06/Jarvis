@@ -28,8 +28,8 @@ class LocalModelTests(unittest.TestCase):
         self.model = LocalAgentModel(self.chat).bind_tools([discover_fixture])
 
     def reply(self, action="answer", name="none", arguments=None, text="Hello."):
-        self.chat.invoke.return_value = AIMessage(content=json.dumps(dict(objective="Help the user", action=action,
-            tool=name, arguments=arguments or {}, text=text)))
+        self.chat.invoke.return_value = AIMessage(content=json.dumps(dict(objective="Help the user", action=name if action == "tool" else action,
+            arguments=arguments or {}, text=text)))
 
     def test_selected_tool_is_exposed_as_a_normal_registry_call(self):
         self.reply("tool", "discover_fixture", text="")
@@ -37,7 +37,8 @@ class LocalModelTests(unittest.TestCase):
         self.assertEqual(response.tool_calls[0]["name"], "discover_fixture")
         self.assertEqual(response.content, "")
         self.assertTrue(self.chat.bind.call_args.kwargs["reasoning"])
-        self.assertIn("discover_fixture", self.chat.bind.call_args.kwargs["format"]["properties"]["tool"]["enum"])
+        self.assertIn("discover_fixture", self.chat.bind.call_args.kwargs["format"]["properties"]["action"]["enum"])
+        self.assertNotIn("tool", self.chat.bind.call_args.kwargs["format"]["properties"])
 
     def test_answer_and_clarification_need_no_tool(self):
         for action in ("answer", "clarify", "unsupported"):
@@ -83,7 +84,7 @@ class LocalModelTests(unittest.TestCase):
         self.assertIn("No action was taken", response.content)
 
     def test_tool_arguments_on_an_answer_are_rejected(self):
-        self.reply("answer", "discover_fixture")
+        self.reply("answer", arguments={"relative_path": "test.xlsx"})
         with self.assertRaises(ValueError):
             self.model.invoke([HumanMessage(content="Hello")])
 
@@ -98,8 +99,7 @@ class LocalModelTests(unittest.TestCase):
         self.model.invoke([HumanMessage(content="Find files"), ToolMessage(content="test.xlsx", name="discover_fixture", tool_call_id="done")])
         schema = self.chat.bind.call_args.kwargs["format"]
         self.assertTrue(self.chat.bind.call_args.kwargs["reasoning"])
-        self.assertEqual(schema["properties"]["tool"]["enum"], ["none"])
-        self.assertNotIn("tool", schema["properties"]["action"]["enum"])
+        self.assertEqual(schema["properties"]["action"]["enum"], ["answer", "clarify", "unsupported"])
 
     def test_evidence_uses_an_explicit_ledger_and_single_host_system_message(self):
         self.reply()
