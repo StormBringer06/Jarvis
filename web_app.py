@@ -20,10 +20,11 @@ from editing import review_edit
 import memory
 from sessions import ChatSession
 from tools import WORKSPACE
-from web_tools import normalise_url, requested_urls
+from web_tools import normalise_url, normalise_search_query, requested_search_queries, requested_urls
 
 STATIC = Path(__file__).with_name("ui")
-READ_EFFECTS = {Effect.PROJECT_READ, Effect.MCP_GIT_READ, Effect.WORKSPACE_READ, Effect.NETWORK}
+READ_EFFECTS = {Effect.PROJECT_READ, Effect.MCP_GIT_READ, Effect.WORKSPACE_READ,
+                Effect.NETWORK, Effect.WEB_SEARCH}
 
 
 def display_text(text):
@@ -46,6 +47,7 @@ class Job:
         self.project_id = None
         self.bound = False
         self.urls = frozenset(normalise_url(url) for url in requested_urls(task))
+        self.search_queries = frozenset(requested_search_queries(task))
 
     def bind(self, project):
         if self.bound:
@@ -54,7 +56,7 @@ class Job:
         self.project_id = project["id"] if project else None
         self.root = str(Path(project["root_path"]).resolve()) if project else None
 
-    def can_request(self, effect, root=None, *, url=None):
+    def can_request(self, effect, root=None, *, url=None, query=None):
         if self.cancelled or effect not in READ_EFFECTS or not self.bound:
             return False
         if effect in {Effect.PROJECT_READ, Effect.MCP_GIT_READ}:
@@ -64,6 +66,11 @@ class Job:
         if effect == Effect.NETWORK:
             try:
                 return bool(self.urls) if url is None else normalise_url(url) in self.urls
+            except (TypeError, ValueError):
+                return False
+        if effect == Effect.WEB_SEARCH:
+            try:
+                return bool(self.search_queries) if query is None else normalise_search_query(query) in self.search_queries
             except (TypeError, ValueError):
                 return False
         return False
@@ -97,24 +104,29 @@ class Job:
             self.status = "working"
             return approved
 
-    def authorise(self, effect, root=None, *, url=None, operation=None):
+    def authorise(self, effect, root=None, *, url=None, query=None, operation=None):
         if effect == Effect.NETWORK and url is None:
             return False
-        if not self.can_request(effect, root, url=url):
+        if effect == Effect.WEB_SEARCH and query is None:
             return False
-        scope = normalise_url(url) if effect == Effect.NETWORK and url is not None else (
-            str(WORKSPACE.resolve()) if effect == Effect.WORKSPACE_READ else self.root)
+        if not self.can_request(effect, root, url=url, query=query):
+            return False
+        scope = (normalise_url(url) if effect == Effect.NETWORK and url is not None else
+                 normalise_search_query(query) if effect == Effect.WEB_SEARCH and query is not None else
+                 str(WORKSPACE.resolve()) if effect == Effect.WORKSPACE_READ else self.root)
         if scope is None:
             return False
         key = (effect, scope)
         if key not in self.decisions:
             titles = {Effect.PROJECT_READ: "Allow project file access?", Effect.MCP_GIT_READ: "Allow Git inspection?",
-                      Effect.WORKSPACE_READ: "Allow workspace file access?", Effect.NETWORK: "Allow this web page to be read?"}
+                      Effect.WORKSPACE_READ: "Allow workspace file access?", Effect.NETWORK: "Allow this web page to be read?",
+                      Effect.WEB_SEARCH: "Allow public web search?"}
             descriptions = {
                 Effect.PROJECT_READ: "Read supported files within this project for the current task. This does not authorise changes.",
                 Effect.MCP_GIT_READ: "Start the reviewed local Git server to read status, diffs and recent commits. No Git writes or remote operations.",
                 Effect.WORKSPACE_READ: "Read supported text files and spreadsheets in Jarvis's general workspace for the current task.",
                 Effect.NETWORK: "Retrieve this exact public HTTPS URL for the current task. No authentication or form submission.",
+                Effect.WEB_SEARCH: "Search the public web for this exact query for the current task. Result pages will not be opened automatically.",
             }
             self.decisions[key] = self.ask(effect, scope, titles[effect],
                 descriptions[effect] + (f"\nRequested operation: {operation}" if operation else ""))

@@ -42,7 +42,9 @@ and opens a host-generated pop-up showing your task, requested operation and
 scope. Choose **Approve for this task** or **Deny**. Escape also denies. Separate
 requests cover supported project-file reads, general workspace reads, local Git
 MCP access (in addition to project access), and each exact public HTTPS URL
-explicitly included in your message. Advertising tools never grants access.
+explicitly included in your message, plus each exact public web-search query.
+Search-result URLs are not granted and are never opened automatically.
+Advertising tools never grants access.
 
 Read approval covers that scope for the current task. A later task asks again.
 Denied scopes stay denied for that task. Unknown tools, other roots, arbitrary

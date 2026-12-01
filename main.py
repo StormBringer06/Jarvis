@@ -6,7 +6,7 @@ from local_model import LocalAgentModel
 from capabilities import Policy
 from coordinator import CAPABILITIES, run_task
 from memory import init_database, list_projects, register_project, list_sessions, save_run
-from web_tools import normalise_url, requested_urls
+from web_tools import normalise_url, requested_search_queries, requested_urls
 from project_selection import resolve_project
 from sessions import ChatSession, chat_loop, print_result
 
@@ -120,12 +120,14 @@ def cli():
     if not chatting and args.allow_mcp_git and project is None:
         parser.error("--allow-mcp-git requires a selected project")
     urls = args.url or requested_urls(task or "")
+    search_queries = requested_search_queries(task or "") if args.allow_web else []
     try:
         web_grants = frozenset(normalise_url(url) for url in urls) if args.allow_web else frozenset()
+        search_grants = frozenset(search_queries)
     except ValueError as exc:
         parser.error(str(exc))
-    if args.allow_web and not urls:
-        parser.error("--allow-web requires explicit URLs; it does not enable unrestricted browsing")
+    if args.allow_web and not urls and not search_grants:
+        parser.error("--allow-web requires task URLs or a recognised web-search query")
     model = LocalAgentModel(model=args.model)
     options = dict(capability=args.capability, workbook=args.workbook, sheet=args.sheet,
                    cell_range=args.cell_range, urls=args.url, edit_file=args.edit_file,
@@ -145,7 +147,7 @@ def cli():
             if args.allow_mcp_git:
                 session.allow_mcp_git()
             if args.allow_web:
-                session.allow_web(urls)
+                session.allow_web(urls, search_grants)
             if args.chat or task is None:
                 chat_loop(session, task, options)
             else:
@@ -157,6 +159,7 @@ def cli():
     policy = Policy(workspace_read=not args.no_workspace_read,
                     project_read_roots=frozenset([project["root_path"]]) if args.allow_project_read else frozenset(),
                     web_read_urls=web_grants,
+                    web_search_queries=search_grants,
                     mcp_git_roots=frozenset([project["root_path"]]) if args.allow_mcp_git else frozenset())
     result = run_task(task, model, project=project, policy=policy, capability=args.capability,
                       workbook=args.workbook, sheet=args.sheet, cell_range=args.cell_range, urls=args.url,

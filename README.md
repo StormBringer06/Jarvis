@@ -19,7 +19,7 @@ for development and testing.
 | Spreadsheets | Discover spreadsheet filenames and inspect XLSX worksheets, dimensions, cells, formulas and cached values. |
 | Reviewed workbook edits | Propose custom XLSX tables, cell updates, formulas, basic formatting and column widths. A simpler demonstration-table tool is also available. |
 | Reviewed text edits | Propose an exact replacement in an existing supported UTF-8 text/source file. |
-| Public web pages | Read and summarise explicitly supplied public HTTPS URLs after approval. |
+| Public web | Search the public web and read explicitly supplied public HTTPS pages after approval. |
 | Local Git | Read status, staged/unstaged diffs and recent commits through a restricted local MCP server. |
 | Projects and conversations | Register existing folders, switch working context and resume saved chats. |
 
@@ -134,6 +134,7 @@ Example requests:
 - “In sales.xlsx on Data, create a table with Product, Quantity and Price columns, using some example data.”
 - “Replace the heading in notes.txt with Meeting notes.”
 - “Read https://www.python.org/ and summarise the page.”
+- “Search the web for current Python release news.”
 
 Use **Task details** for optional workbook, worksheet, cell range and Git view
 settings. Use **New chat** for a separate conversation and **Your chats** to
@@ -155,7 +156,8 @@ permissions. You cannot switch projects or chats while a task is active.
 
 - Read approval covers the displayed scope for the current task. A later task
   asks again. Git reads require their own approval as well as project access.
-- Web access is limited to the exact public HTTPS URLs supplied for the task.
+- Page reads are limited to exact public HTTPS URLs supplied for the task. Search
+  requires separate approval for the exact query; result pages are never opened automatically.
 - Every supported file write requires a separate complete review and approval.
   Approval is bound to the stored proposal and original file state; stale files
   are refused and original bytes are retained for rollback.
@@ -185,7 +187,7 @@ publish it through a tunnel or reverse proxy.
 - Rollback exists through the explicit CLI review workflow; the temporary web
   UI does not yet have rollback controls.
 - Arbitrary shell execution, generic file creation/deletion, Git commits/pushes,
-  external submissions, web search and authenticated browsing are not agent tools.
+  external submissions and authenticated browsing are not agent tools.
 - Tool calls and model calls have separate per-task budgets in the `Budget`
   dataclass in `capabilities.py`. Selection, argument generation and any fallback
   each consume model-call allowance; approval does not reset a task's budget.

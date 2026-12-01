@@ -64,16 +64,21 @@ Read main.py and explain the entry point
 /allow-web https://www.python.org/
 Summarise https://www.python.org/
 
+/allow-web --search current Python release news
+Search the web for current Python release news
+
 /status
 /revoke
 ```
 
-Read and exact-URL grants are consumed by the next task, including failed or
+Read and exact-URL/search-query grants are consumed by the next task, including failed or
 ambiguous tasks. Switching project/mode clears them; resuming never restores
 them. The model, retrieved content and stored conversation cannot issue host
 commands. Existing `--allow-project-read`/`--allow-web` flags can grant the first
 task when starting/resuming. General workspace reads remain enabled by default;
 reapply `--no-workspace-read` on startup/resume when desired.
+Search grants authorise only the exact query; result pages are not opened
+automatically and need separate exact-URL grants.
 
 Use `/task` for one turn with workbook/range/URL/capability options. Put `--`
 before its request:

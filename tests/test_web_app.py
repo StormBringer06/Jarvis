@@ -371,6 +371,27 @@ class WebAppTests(unittest.TestCase):
             fetch.assert_called_once_with("https://www.python.org/")
         self.assertEqual(results[0].status, "failed")
 
+    def test_web_search_requires_query_specific_approval_before_fetch(self):
+        from web_tools import create_web_tools
+        job = Job(self.app.session_id, "Search the web for cats", {})
+        job.bind(None)
+        policy = Policy(workspace_read=False, permission_gate=job)
+        registry = ToolRegistry()
+        registry.register(create_web_tools(job.urls, job.search_queries)[1], Effect.WEB_SEARCH)
+        results = []
+        with patch("web_tools.fetch_search_results", side_effect=ValueError("Fixture search")) as search:
+            worker = threading.Thread(target=lambda: results.append(registry.call("search_public_web",
+                {"query": "cats"}, policy, Budget())))
+            worker.start()
+            request = self.pending(job, "web_search")
+            self.assertEqual(request["scope"], "cats")
+            self.assertIn("exact query", request["detail"])
+            search.assert_not_called()
+            job.decide(request["id"], True)
+            worker.join(2)
+            search.assert_called_once_with("cats")
+        self.assertEqual(results[0].status, "failed")
+
     def test_real_http_requires_cookie_origin_and_current_scope(self):
         server = LocalServer(0, self.app)
         thread = threading.Thread(target=server.serve_forever, daemon=True)

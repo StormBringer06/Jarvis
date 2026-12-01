@@ -79,6 +79,17 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(first_policy.project_read_roots)
         self.assertFalse(second_policy.project_read_roots)
 
+    def test_search_query_grant_is_exact_and_consumed_after_one_task(self):
+        session = ChatSession(self.model)
+        session.allow_web(search_queries=["current Python news"])
+        with patch("sessions.run_task", side_effect=lambda *args, **kwargs: self.reply()) as runner:
+            session.run_turn("Search the web for current Python news")
+            first_policy = runner.call_args.kwargs["policy"]
+            session.run_turn("Another request")
+            second_policy = runner.call_args.kwargs["policy"]
+        self.assertEqual(first_policy.web_search_queries, frozenset(["current Python news"]))
+        self.assertFalse(second_policy.web_search_queries)
+
     def test_resuming_and_switching_clear_all_pending_grants(self):
         session = ChatSession(self.model, mode="project", project_id=self.alpha)
         session.allow_read()

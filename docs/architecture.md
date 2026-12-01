@@ -31,7 +31,9 @@ formatting through the existing host review, byte backup, approval and rollback
 lifecycle. `spreadsheet_editing.py` retains the simpler demonstration-table tool
 for semantic selection and the explicit CLI workflow.
 `scoped_files.py` shares path restrictions with source-file tools.
-`web_tools.py` handles bounded public HTTPS reads with exact per-task URL grants.
+`web_tools.py` handles bounded public HTTPS reads with exact per-task URL grants
+and public search with exact per-task query grants. Search-result URLs are never
+opened automatically.
 `sessions.py` owns persistent chat and next-task grants; `project_selection.py`
 shares deterministic selection between chat and single-task execution.
 `editing.py` owns immutable edit proposals, review tokens, backups and replacement;
@@ -57,6 +59,7 @@ coordinator, not a complete planner for arbitrary multi-step tasks.
 | `completed` / `source_evidence` | Requested source files were inspected and citation locations checked; interpretation remains unverified |
 | `completed` / `spreadsheet_evidence` | Requested workbook metadata/range was read; formulas were not recalculated and cached values are unverified |
 | `completed` / `web_evidence` | Public page text was retrieved with source URLs/time; independent factual verification was not performed |
+| `completed` / `web_search_evidence` | Public search results were retrieved for the approved query; result pages were not opened and results are unverified |
 | `completed` / `git_evidence` | Local Git status/diffs/history were read through the reviewed MCP profile; code correctness remains unverified |
 | `partial` | Some work could not finish; receipts/evidence and gaps are reported |
 | `needs_input` | More information or an explicit project is required |
@@ -94,8 +97,9 @@ In chat, next-task grants expire after the turn and are cleared on switching or
 resuming; conversation persistence never restores permission.
 General workspace `.txt` and `.xlsx` reads are available without a project and can be disabled
 with `--no-workspace-read`. Workspace files are not exposed when a project is
-selected. Web reads require `--allow-web` and exact user-supplied URLs; project
-selection grants no network access. Generic writes, shell commands and external
+selected. Web page reads require `--allow-web` and exact user-supplied URLs; web search
+requires approval for the exact query. Search results do not grant page access.
+Project selection grants no network access. Generic writes, shell commands and external
 submissions remain denied. Exact text-file edits can be proposed under a project
 read grant and applied only by the separate human host approval workflow. No
 model tool can approve/apply, and no unrestricted file-write grant is introduced.
@@ -140,9 +144,9 @@ The CLI appends local audit logs; regression tests use temporary databases.
    See [spreadsheet usage and limits](spreadsheets.md). Reviewed writes now cover
    [custom tables, cell updates, formulas and formatting](spreadsheet-editing.md).
    A calculation engine and broader Excel feature coverage remain future work.
-2. Public HTTPS retrieval and URL-based summaries are implemented. See [web usage
-   and limits](web.md). Search, JavaScript and authenticated browsing remain future
-   integrations; public reads are separate from external writes.
+   2. Public HTTPS retrieval, URL-based summaries and query-scoped public search are
+   implemented. See [web usage and limits](web.md). JavaScript and authenticated
+   browsing remain future integrations; public reads are separate from external writes.
 3. A local Git MCP adapter is implemented behind the same registry, with a pinned
    server profile, a four-tool read-only allowlist, separate one-task grants,
    schema checks, exchange deadlines and receipts. See [MCP usage and limits](mcp.md).

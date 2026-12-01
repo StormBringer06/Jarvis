@@ -20,6 +20,7 @@ class Effect(StrEnum):
     FILE_WRITE = "file_write"
     COMMAND = "command"
     NETWORK = "network"
+    WEB_SEARCH = "web_search"
     EXTERNAL_WRITE = "external_write"
 
 
@@ -28,6 +29,7 @@ class Policy:
     workspace_read: bool = True
     project_read_roots: frozenset[str] = frozenset()
     web_read_urls: frozenset[str] = frozenset()
+    web_search_queries: frozenset[str] = frozenset()
     mcp_git_roots: frozenset[str] = frozenset()
     permission_gate: Any = field(default=None, repr=False, compare=False)
 
@@ -36,19 +38,26 @@ class Policy:
         return self.permits(effect, root) or bool(
             self.permission_gate and self.permission_gate.can_request(effect, root))
 
-    def authorise(self, effect: Effect, root=None, *, url=None, operation=None) -> bool:
+    def authorise(self, effect: Effect, root=None, *, url=None, query=None, operation=None) -> bool:
         if effect == Effect.NETWORK:
             if url is None:
                 return False
             if self.permits_url(url):
                 return True
+        elif effect == Effect.WEB_SEARCH:
+            from web_tools import normalise_search_query
+            try:
+                if normalise_search_query(query) in self.web_search_queries:
+                    return True
+            except (TypeError, ValueError):
+                return False
         elif self.permits(effect, root):
             return True
         if self.permission_gate is None:
             return False
         if effect == Effect.MCP_GIT_READ and not self.authorise(Effect.PROJECT_READ, root, operation=operation):
             return False
-        return self.permission_gate.authorise(effect, root, url=url, operation=operation)
+        return self.permission_gate.authorise(effect, root, url=url, query=query, operation=operation)
 
     def permits_url(self, url) -> bool:
         from web_tools import normalise_url
@@ -64,6 +73,8 @@ class Policy:
             return self.workspace_read
         if effect == Effect.NETWORK:
             return bool(self.web_read_urls)
+        if effect == Effect.WEB_SEARCH:
+            return bool(self.web_search_queries)
         if effect == Effect.MCP_GIT_READ and root:
             resolved = str(Path(root).resolve()).casefold()
             return self.permits(Effect.PROJECT_READ, root) and any(

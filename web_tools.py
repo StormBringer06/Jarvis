@@ -1,7 +1,8 @@
 """Bounded public HTTPS reads with exact user-supplied URL grants.
 
-Uses Python's HTTP/TLS/HTML implementations; no browser, search service or API key.
-Validated DNS addresses are pinned for the connection, with the original TLS name.
+Uses Python's HTTP/TLS/HTML implementations and public DuckDuckGo HTML results;
+no paid search API, browser service or API key. Validated DNS addresses are pinned
+for the connection, with the original TLS name.
 """
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -16,7 +17,7 @@ import ssl
 import textwrap
 import threading
 import time
-from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 from langchain_core.tools import tool
 import certifi
@@ -25,6 +26,32 @@ MAX_BYTES = 512 * 1024
 MAX_TEXT = 6000
 MAX_REDIRECTS = 3
 MAX_SECONDS = 15
+MAX_SEARCH_RESULTS = 10
+SEARCH_HOST = "html.duckduckgo.com"
+
+
+def normalise_search_query(query: str) -> str:
+    if not isinstance(query, str):
+        raise ValueError("Provide a web-search query")
+    query = " ".join(query.split())
+    if not query or len(query) > 300 or any(ord(char) < 32 or ord(char) == 127 for char in query):
+        raise ValueError("Provide a web-search query of 1 to 300 characters")
+    return query
+
+
+def requested_search_queries(task: str) -> list[str]:
+    match = re.fullmatch(
+        r"\s*(?:(?:please|can you|could you|would you)\s+)?"
+        r"(?:search(?:\s+(?:the\s+)?(?:web|internet))?(?:\s+for)?|"
+        r"look\s+up|find\s+(?:sources?|information|results?)(?:\s+(?:for|about))?|research)"
+        r"\s+(.+?)(?:\s+and\s+(?:summari[sz]e|explain|compare|review|analyse|analyze)\b.*)?\s*[?.!]*\s*",
+        task, re.I)
+    if not match:
+        return []
+    try:
+        return [normalise_search_query(match[1])]
+    except ValueError:
+        return []
 
 
 def normalise_url(url: str) -> str:
@@ -165,25 +192,46 @@ class PageText(HTMLParser):
     BLOCKED = {"script", "style", "noscript", "template", "svg", "iframe", "object", "form", "canvas"}
     BREAKS = {"p", "div", "li", "br", "h1", "h2", "h3", "pre", "article", "section"}
 
-    def __init__(self):
+    def __init__(self, base_url=""):
         super().__init__(convert_charrefs=True)
         self.hidden = []
         self.in_head = False
         self.in_title = False
         self.title = []
         self.text = []
+        self.base_url = base_url
+        self.result_link = None
+        self.search_results = []
 
     def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
         if tag == "head":
             self.in_head = True
         if tag == "title":
             self.in_title = True
+        if tag == "a" and "result__a" in attributes.get("class", "").split():
+            self.result_link = {"title": [], "href": attributes.get("href", "")}
         if tag in self.BLOCKED:
             self.hidden.append(tag)
         if tag in self.BREAKS and not self.hidden and not self.in_head:
             self.text.append("\n")
 
     def handle_endtag(self, tag):
+        if tag == "a" and self.result_link is not None:
+            title = " ".join("".join(self.result_link["title"]).split())
+            href = self.result_link["href"]
+            if title and href:
+                target = urljoin(self.base_url, href)
+                parsed = urlsplit(target)
+                if parsed.hostname and parsed.hostname.endswith("duckduckgo.com") and parsed.path.startswith("/l/"):
+                    destination = parse_qs(parsed.query).get("uddg", [])
+                    if destination:
+                        target = destination[0]
+                try:
+                    self.search_results.append({"title": title[:300], "url": normalise_url(target)})
+                except ValueError:
+                    pass
+            self.result_link = None
         if tag in self.hidden:
             self.hidden = self.hidden[:self.hidden.index(tag)]
         if tag == "head":
@@ -196,6 +244,8 @@ class PageText(HTMLParser):
     def handle_data(self, data):
         if self.in_title:
             self.title.append(data)
+        if self.result_link is not None:
+            self.result_link["title"].append(data)
         if not self.hidden and not self.in_head:
             self.text.append(data)
 
@@ -245,10 +295,13 @@ def fetch_page(url):
             decoded = "".join(char if char.isprintable() or char in "\r\n\t" else " " for char in decoded)
             title = ""
             if content_type != "text/plain":
-                parser = PageText()
+                parser = PageText(current)
                 parser.feed(decoded)
                 title = " ".join("".join(parser.title).split())[:200]
                 decoded = "".join(parser.text)
+                search_results = parser.search_results[:MAX_SEARCH_RESULTS]
+            else:
+                search_results = []
             paragraphs = [" ".join(line.split()) for line in decoded.splitlines() if line.strip()]
             text = "\n".join(paragraphs)
             truncated = size > MAX_BYTES or len(text) > MAX_TEXT
@@ -259,7 +312,8 @@ def fetch_page(url):
             return dict(ok=True, kind="web_page", requested_url=normalise_url(url), final_url=current,
                         title=title, lines=lines, redirects=redirects, truncated=truncated,
                         captured_bytes_sha256=hashlib.sha256(captured).hexdigest(),
-                        retrieved_at=datetime.now(timezone.utc).isoformat(), http_status=200)
+                        retrieved_at=datetime.now(timezone.utc).isoformat(), http_status=200,
+                        search_results=search_results)
     raise ValueError("No final page response")
 
 
@@ -270,8 +324,30 @@ def render_page(data):
             + "\nRetrieved page evidence, not independent factual verification.")
 
 
-def create_web_tools(allowed_urls):
+def fetch_search_results(query):
+    query = normalise_search_query(query)
+    url = urlunsplit(("https", SEARCH_HOST, "/html/", urlencode({"q": query}), ""))
+    page = fetch_page(url)
+    results = page["search_results"]
+    if not results:
+        raise ValueError("The search page returned no readable results")
+    return dict(ok=True, kind="web_search", provider="DuckDuckGo", query=query,
+                results=results, retrieved_at=page["retrieved_at"],
+                captured_bytes_sha256=page["captured_bytes_sha256"])
+
+
+def render_search_results(data):
+    entries = [f"Search: {data['query']}", f"Provider: {data['provider']}",
+               f"Retrieved: {data['retrieved_at']}"]
+    entries.extend(f"{number}. {result['title']}\n   {result['url']}"
+                   for number, result in enumerate(data["results"], 1))
+    entries.append("Search results are unverified. Result URLs were not opened.")
+    return "\n".join(entries)
+
+
+def create_web_tools(allowed_urls, allowed_queries=()):
     granted = frozenset(normalise_url(url) for url in allowed_urls)
+    search_grants = frozenset(normalise_search_query(query) for query in allowed_queries)
 
     @tool(response_format="content_and_artifact")
     def read_public_page(url: str) -> tuple:
@@ -289,4 +365,16 @@ def create_web_tools(allowed_urls):
         except Exception as exc:
             return f"Web read failed: {type(exc).__name__}: {exc}", {"ok": False}
 
-    return [read_public_page]
+    @tool(response_format="content_and_artifact")
+    def search_public_web(query: str) -> tuple:
+        """Search the public web and return up to ten titles and URLs; never opens results."""
+        try:
+            normalised = normalise_search_query(query)
+            if normalised not in search_grants:
+                raise ValueError("Search query was not explicitly authorised for this task")
+            data = fetch_search_results(normalised)
+            return render_search_results(data), data
+        except Exception as exc:
+            return f"Web search failed: {type(exc).__name__}: {exc}", {"ok": False}
+
+    return [read_public_page, search_public_web]

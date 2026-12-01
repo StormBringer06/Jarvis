@@ -11,7 +11,8 @@ from langchain_core.messages import AIMessage
 from capabilities import Policy, Budget, Effect, ToolRegistry
 from langchain_core.tools import tool
 from coordinator import run_task, choose_capability
-from web_tools import (create_web_tools, fetch_page, normalise_url, requested_urls,
+from web_tools import (create_web_tools, fetch_page, fetch_search_results, normalise_url,
+                       normalise_search_query, requested_search_queries, requested_urls,
                        _resolve, _open_response, _public_address)
 
 
@@ -63,6 +64,15 @@ class WebTests(unittest.TestCase):
         self.assertEqual(normalise_url("https://EXAMPLE.com:443/path?q=one#section"), "https://example.com/path?q=one")
         self.assertEqual(normalise_url("https://example.com"), self.url)
         self.assertEqual(requested_urls("Read [Example](https://example.com/path)."), ["https://example.com/path"])
+
+    def test_search_queries_are_explicit_and_bounded(self):
+        self.assertEqual(requested_search_queries("Search the web for local weather"), ["local weather"])
+        self.assertEqual(requested_search_queries("Find sources about Python 3.14"), ["Python 3.14"])
+        self.assertEqual(requested_search_queries("Search for cats and summarise the results"), ["cats"])
+        self.assertEqual(requested_search_queries("What is web search?"), [])
+        self.assertEqual(normalise_search_query("  current   Python news  "), "current Python news")
+        with self.assertRaises(ValueError):
+            normalise_search_query("x" * 301)
 
     def test_special_address_families_are_blocked(self):
         for value in ("100.64.0.1", "224.0.0.1", "0.0.0.0", "::", "fe80::1", "fc00::1",
@@ -178,6 +188,39 @@ class WebTests(unittest.TestCase):
         self.assertEqual(result.artifact["final_url"], self.url)
         self.assertTrue(result.artifact["retrieved_at"])
 
+    def test_search_returns_public_result_links_without_opening_them(self):
+        markup = ('<html><body><div class="result">'
+                  '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fguide">A useful guide</a>'
+                  '</div></body></html>')
+        with patch("web_tools._resolve", return_value=(socket.AF_INET, "8.8.8.8")), \
+             self.mocked_page(Response(markup)) as connection:
+            data = fetch_search_results("useful guide")
+        self.assertEqual(connection.call_args.args[0],
+                         "https://html.duckduckgo.com/html/?q=useful+guide")
+        self.assertEqual(data["results"], [{"title": "A useful guide", "url": "https://example.org/guide"}])
+        self.assertEqual(connection.call_count, 1)
+
+    def test_search_tool_requires_exact_query_grant(self):
+        search = create_web_tools([], ["cats"])[1]
+        with patch("web_tools.fetch_search_results") as fetch:
+            result = search.invoke(dict(name=search.name, args={"query": "dogs"}, id="search1", type="tool_call"))
+        self.assertFalse(result.artifact["ok"])
+        fetch.assert_not_called()
+
+    def test_search_registry_grant_is_query_scoped(self):
+        search = create_web_tools([], ["cats"])[1]
+        registry = ToolRegistry()
+        registry.register(search, Effect.WEB_SEARCH)
+        denied = registry.call("search_public_web", {"query": "dogs"},
+                               Policy(web_search_queries=frozenset(["cats"])), Budget())
+        self.assertEqual(denied.status, "denied")
+        with patch("web_tools.fetch_search_results", return_value={
+                "ok": True, "kind": "web_search", "query": "cats", "provider": "DuckDuckGo",
+                "retrieved_at": "now", "results": []}):
+            allowed = registry.call("search_public_web", {"query": "cats"},
+                                    Policy(web_search_queries=frozenset(["cats"])), Budget())
+        self.assertEqual(allowed.status, "succeeded")
+
     def test_plain_text_and_unknown_charset(self):
         page = Response("A plain document", content_type="text/plain; charset=unknown-charset")
         with patch("web_tools._resolve", return_value=(socket.AF_INET, "8.8.8.8")), self.mocked_page(page):
@@ -250,6 +293,37 @@ class WebTests(unittest.TestCase):
         self.assertTrue(Policy(web_read_urls=frozenset([self.url])).permits(Effect.NETWORK))
         self.assertFalse(Policy(web_read_urls=frozenset([self.url])).permits(Effect.EXTERNAL_WRITE))
 
+    def test_search_capability_requires_query_specific_permission(self):
+        task = "Search the web for cats"
+        denied = run_task(task, Mock())
+        self.assertEqual((denied.status, denied.tool_calls), ("needs_permission", 0))
+        policy = Policy(web_search_queries=frozenset(["cats"]))
+        with patch("web_tools.fetch_search_results", return_value={
+                "ok": True, "kind": "web_search", "query": "cats", "provider": "DuckDuckGo",
+                "results": [{"title": "Cats", "url": "https://example.com/"}], "retrieved_at": "now"}):
+            result = run_task(task, Mock(), policy=policy)
+        self.assertEqual((result.status, result.verification, result.tool_calls),
+                         ("completed", "web_search_evidence", 1))
+        self.assertIn("https://example.com/", result.text)
+
+    def test_general_agent_can_search_and_reports_returned_links(self):
+        model = Mock()
+        model.bind_tools.return_value = model
+        model.invoke.side_effect = [
+            AIMessage(content="", tool_calls=[dict(name="search_public_web", args={"query": "cats"},
+                                                   id="search-call", type="tool_call")]),
+            AIMessage(content="Here are useful sources about cats."),
+        ]
+        policy = Policy(web_search_queries=frozenset(["cats"]))
+        with patch("web_tools.fetch_search_results", return_value={
+                "ok": True, "kind": "web_search", "query": "cats", "provider": "DuckDuckGo",
+                "retrieved_at": "now", "captured_bytes_sha256": "hash",
+                "results": [{"title": "Cat guide", "url": "https://example.com/guide"}]}):
+            result = run_task("Find sources about cats", model, policy=policy, capability="general")
+        self.assertEqual((result.status, result.verification), ("answered", "unverified"))
+        self.assertIn("Search results returned (not opened)", result.text)
+        self.assertIn("Cat guide: https://example.com/guide", result.text)
+
     def test_tool_budget_and_partial_fetch_failure(self):
         policy = Policy(web_read_urls=frozenset([self.url, "https://example.org/"]))
         with patch("web_tools._resolve") as dns:
@@ -265,6 +339,8 @@ class WebTests(unittest.TestCase):
     def test_url_routing_and_explicit_url_option(self):
         self.assertEqual(choose_capability("Read https://example.com/"), "read_web")
         self.assertEqual(choose_capability("Summarise https://example.com/"), "general")
+        self.assertEqual(choose_capability("Search the web for cats"), "search_web")
+        self.assertEqual(choose_capability("Search the web for cats and summarise the results"), "general")
         self.assertEqual(run_task("Retrieve this page", Mock(), urls=[self.url]).capability, "read_web")
 
     def test_summary_collects_evidence_even_if_model_never_requests_tools(self):

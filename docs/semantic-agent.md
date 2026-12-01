@@ -49,6 +49,11 @@ approval remain in force. Conversation, project metadata and tool contents are
 untrusted reference. The same local model can make mistakes; structured output
 does not certify correctness.
 
+When the task contains an explicit search request and its exact query is
+authorised, the agent can use the public web-search tool. Returned titles and
+URLs are appended to the answer for attribution. Search results do not grant
+permission to open those pages; each page still needs its own exact-URL approval.
+
 If the model selects an unavailable tool, the host dispatches nothing and asks
 for clarification. This is a safe failure, not evidence that the model understood
 the request. A correct proposal still needs the user's review of every change.

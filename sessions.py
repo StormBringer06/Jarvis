@@ -7,7 +7,7 @@ from coordinator import run_task, CAPABILITIES
 from memory import (create_session, get_session, get_project, list_projects, register_project,
                     select_session_project, save_session_turn, session_history)
 from project_selection import resolve_project
-from web_tools import normalise_url
+from web_tools import normalise_url, normalise_search_query
 
 
 class ChatSession:
@@ -23,6 +23,7 @@ class ChatSession:
     def _clear_grants(self):
         self._read_roots = frozenset()
         self._web_urls = frozenset()
+        self._web_search_queries = frozenset()
         self._mcp_git_roots = frozenset()
 
     def select(self, mode, project_name=None):
@@ -44,10 +45,11 @@ class ChatSession:
         self._read_roots = frozenset([project["root_path"]])
         return project
 
-    def allow_web(self, urls):
-        if not urls:
-            raise ValueError("Supply the exact HTTPS URLs for the next task")
+    def allow_web(self, urls=(), search_queries=()):
+        if not urls and not search_queries:
+            raise ValueError("Supply exact HTTPS URLs or search queries for the next task")
         self._web_urls = frozenset(normalise_url(url) for url in urls)
+        self._web_search_queries = frozenset(normalise_search_query(query) for query in search_queries)
 
     def allow_mcp_git(self):
         session = get_session(self.session_id)
@@ -62,7 +64,8 @@ class ChatSession:
     def run_turn(self, task, *, permission_gate=None, **options):
         # Consume before routing/execution, even if a task fails or is ambiguous.
         policy = Policy(workspace_read=self.workspace_read, project_read_roots=self._read_roots,
-                        web_read_urls=self._web_urls, mcp_git_roots=self._mcp_git_roots,
+                        web_read_urls=self._web_urls, web_search_queries=self._web_search_queries,
+                        mcp_git_roots=self._mcp_git_roots,
                         permission_gate=permission_gate)
         self._clear_grants()
         session = get_session(self.session_id)
@@ -91,7 +94,9 @@ class ChatSession:
         project = get_project(session["project_id"]) if session["project_id"] else None
         return (f"Session: {self.session_id}\nMode: {session['selection_mode']}"
                 + (f" | Project: {project['name']} | Root: {project['root_path']}" if project else "")
-                + f"\nNext-task grants: project read={'yes' if self._read_roots else 'no'}, web URLs={len(self._web_urls)}, Git MCP={'yes' if self._mcp_git_roots else 'no'}")
+                + f"\nNext-task grants: project read={'yes' if self._read_roots else 'no'}, "
+                f"web URLs={len(self._web_urls)}, web searches={len(self._web_search_queries)}, "
+                f"Git MCP={'yes' if self._mcp_git_roots else 'no'}")
 
 
 HELP = """/project NAME           Select a project until you switch again
@@ -102,6 +107,7 @@ HELP = """/project NAME           Select a project until you switch again
 /allow-read             Allow selected-project reads for the next task only
 /allow-mcp-git          Allow read-only Git MCP for the next task; also needs /allow-read
 /allow-web URL [URL...]  Allow exact URLs for the next task only
+/allow-web --search QUERY  Allow this exact web-search query for the next task only
 /revoke                 Clear pending grants
 /review ID              Review a pending edit and get a fresh approval token
 /approve ID TOKEN       Apply exactly the reviewed edit
@@ -198,6 +204,9 @@ def command(session, text):
         project = session.allow_mcp_git()
         return True, f"Read-only Git MCP access to {project['root_path']} is authorised for the next task; /allow-read is also required."
     if name == "/allow-web" and args:
+        if args[0] == "--search" and len(args) > 1:
+            session.allow_web(search_queries=[" ".join(args[1:])])
+            return True, "Exact web-search query grant set for the next task only; use that query in your request."
         session.allow_web(args)
         return True, "Exact URL grants set for the next task only; include the URLs in your request."
     if name == "/revoke" and not args:

@@ -1,13 +1,17 @@
-# Public-page retrieval and URL-based research
+# Public web search and page retrieval
 
-Jarvis can read explicitly supplied public HTTPS URLs and record source evidence.
-It uses Python's HTTP/TLS/HTML implementations and a certificate bundle, without
-a paid search API or browser service. This is the first web capability: search,
-JavaScript rendering, authenticated browsing and form submissions remain future work.
+Jarvis can search the public web and read explicitly supplied public HTTPS URLs.
+It uses Python's HTTP/TLS/HTML implementations and DuckDuckGo's public HTML
+results, without a paid search API, API key or browser service. Search-result
+pages are not opened automatically; reading one requires a separate exact-URL grant.
+JavaScript rendering, authenticated browsing and form submissions are unsupported.
 
 ## Commands
 
 ```powershell
+# Search the public web; the exact query is the scope of --allow-web.
+.\.venv\Scripts\python.exe main.py --general --allow-web --task "Search the web for Python 3.14 release news"
+
 # Read a page as deterministic source evidence: zero model calls.
 .\.venv\Scripts\python.exe main.py --general --allow-web --url https://www.python.org/ --task "Read this page"
 
@@ -21,11 +25,17 @@ JavaScript rendering, authenticated browsing and form submissions remain future 
 .\.venv\Scripts\python.exe main.py --general --allow-web --task "Summarise https://www.python.org/"
 ```
 
-Without `--allow-web`, a page-reading/summary task stops before DNS, network or
-model calls. Project read permission grants no web access. `--allow-web` authorises
-only the exact URLs explicitly supplied with `--url` or in the task; without any
-URLs it is refused. `--url` selects `read_web` by default; choose `--capability general`
-when requesting model synthesis. Workbook and URL options belong in separate tasks.
+Without `--allow-web`, a page-reading or search task stops before DNS, network or
+model calls. Project read permission grants no web access. For page reads,
+`--allow-web` authorises only the exact URLs explicitly supplied with `--url` or
+in the task. For search, it authorises only the exact query recognised from that
+task. A search-only task needs no `--url`; an unrelated task cannot use the grant.
+`--url` selects `read_web` by default; choose `--capability general` when
+requesting model synthesis. Workbook and URL options belong in separate tasks.
+
+In the terminal chat, use `/allow-web --search QUERY` before the next task to
+grant one exact query. The local chat app asks separately for the exact query
+before making the search request.
 
 The general agent deterministically fetches explicit source URLs before a requested
 page summary, even if the model never requests a tool. It appends a trusted list of
@@ -42,6 +52,12 @@ response bytes. The fingerprint covers the captured bytes, not an uncaptured ful
 page when a byte limit was reached. Receipts and run logs remain local under the
 ignored `data/` directory. URLs, including user-supplied query strings, appear in
 those local audit records.
+
+`web_search_evidence` records the provider, exact query, retrieval time, up to ten
+result titles and public HTTPS URLs, and the captured response fingerprint.
+Search results are untrusted data: their links are displayed but never followed
+automatically. Each page must
+be supplied explicitly and approved separately before Jarvis reads it.
 
 - HTTPS on port 443 only. Embedded credentials, local/private/special-use addresses,
   encoded hostnames and scoped IP addresses are refused.
@@ -60,7 +76,9 @@ those local audit records.
   asks for identity encoding. PDF, spreadsheet and other downloads need separate
   capabilities.
 - At most 512 KiB captured response bytes and 6000 extracted text characters per
-  page. Partial captures/excerpts are labelled and yield a partial retrieval result.
+  response. Page excerpts are labelled and yield a partial retrieval result.
+- Search queries are limited to 300 characters; at most ten result titles and
+  URLs are returned. The search provider may change page markup or return no results.
 - Scripts, styles, forms, frames and similar non-content elements are omitted.
   Text extraction is deliberately basic: navigation may remain, and content loaded
   by JavaScript may be unavailable. Excerpts are not full-page verification.
@@ -74,10 +92,8 @@ are not a hardened network or operating-system sandbox.
 
 ## Next integrations
 
-A reviewed search/MCP adapter can discover source URLs behind the same host policy.
-Discovered URLs will require their own authorisation policy rather than silently
-expanding a user-supplied grant. Browser interactions, authentication and external
-writes require separate capabilities and concrete task-bound approvals.
+JavaScript rendering, authenticated browsing and external writes require separate
+capabilities and concrete task-bound approvals.
 
 References: [Python URL parsing and validation](https://docs.python.org/3/library/urllib.parse.html#url-parsing-security)
 and [Python TLS contexts](https://docs.python.org/3/library/ssl.html#ssl.create_default_context).
