@@ -152,9 +152,14 @@ def workbook_paths(task: str) -> list[str]:
 def example_table_request(task: str) -> bool:
     filename = r'(?:"[^"\n]+\.xlsx"|\x27[^\x27\n]+\.xlsx\x27|[\w./\\-]+\.xlsx)'
     target = rf"(?:it|(?:this|the|my) (?:spreadsheet|workbook)|{filename})"
-    location = rf"(?:\s+(?:in|into|to)\s+{target})?"
-    sample = r"(?:example|sample|dummy|demo)"
-    return bool(re.fullmatch(rf"\s*(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:make|create|add|insert)\s+(?:an?\s+)?(?:table{location}\s+with\s+(?:some\s+)?{sample}\s+data|{sample}\s+table{location})(?:\s+please)?\s*[?.!]?\s*", task, re.I))
+    location = rf"\s+(?:in|into|to)\s+{target}"
+    sample = r"(?:example|sample|test|dummy|demo|demonstration)"
+    match = re.fullmatch(
+        rf"\s*(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:make|create|add|insert)\s+"
+        rf"(?:an?\s+)?(?:(?:small|simple|basic)\s+)?(?P<kind>{sample}\s+)?(?:Excel\s+)?table"
+        rf"(?P<before>{location})?(?P<data>\s+(?:with|containing)\s+(?:some\s+)?{sample}\s+data)?"
+        rf"(?P<after>{location})?(?:\s+please)?\s*[?.!]?\s*", task, re.I)
+    return bool(match and (match['kind'] or match['data']) and not (match['before'] and match['after']))
 
 
 def prepare_example_table(task: str, context: Context) -> TaskResult:
@@ -254,6 +259,17 @@ def read_web(task: str, context: Context) -> TaskResult:
 
 
 def agent(task: str, context: Context) -> TaskResult:
+    # Unsupported workbook-table instructions need an honest capability response,
+    # not a model draft that can exhaust generation before reporting the limit.
+    workbook_context = (workbook_paths(task) or re.search(r"\b(?:spreadsheet|workbook|Excel)\b", task, re.I)
+                        or (re.search(r"\b(?:in|into|to)\s+it\b", task, re.I)
+                            and any(workbook_paths(turn['result']) for turn in context.conversation)))
+    if (workbook_context and re.match(r"\s*(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:make|create|add|insert)\b", task, re.I)
+            and re.search(r"\btable\b", task, re.I)):
+        return TaskResult("general", "needs_input", "unverified",
+            "I can add a fixed example table on a new worksheet, preserving existing cells. "
+            "Ask 'Add an example table in test.xlsx', using your workbook's filename. "
+            "Custom tables, overwriting cells and combined actions are not supported yet; no workbook changed.")
     available = context.registry.available(context.policy)
     model = context.model.bind_tools(available) if available else context.model
     project = context.project

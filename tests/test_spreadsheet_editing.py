@@ -135,6 +135,41 @@ class WorkbookEditTests(unittest.TestCase):
         self.assertEqual(result.status, "needs_approval", result.text)
         self.assertEqual(result.tool_calls, 1)
 
+    def test_sample_table_wording_variations_use_zero_model_calls(self):
+        model = Mock()
+        for task in ("make an example table in it with some test data",
+                     "Create a simple example table containing sample data in test.xlsx",
+                     "Add a table with test data in it",
+                     "Could you make a demo Excel table in it with dummy data please?",
+                     "Make a test table in it"):
+            with self.subTest(task=task):
+                result = run_task(task, model, project=self.project, policy=self.policy)
+                self.assertEqual(result.status, "needs_approval", result.text)
+                self.assertEqual(result.model_calls, 0)
+                self.assertEqual(self.path.read_bytes(), self.before)
+        model.invoke.assert_not_called()
+
+    def test_unsupported_table_request_explains_limit_without_model(self):
+        model = Mock()
+        result = run_task("Create a table of 300 people in test.xlsx", model,
+                          project=self.project, policy=self.policy)
+        self.assertEqual(result.status, "needs_input")
+        self.assertIn("not supported", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (0, 0))
+        model.invoke.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), self.before)
+
+    def test_old_workbook_discussion_does_not_block_unrelated_writing(self):
+        from langchain_core.messages import AIMessage
+        model = Mock()
+        model.bind_tools.return_value = model
+        model.invoke.return_value = AIMessage(content="Cats and dogs compared.")
+        history = [dict(task="List workbooks", result="test.xlsx", status="completed", verification="file_listing_evidence")]
+        result = run_task("Create a table comparing cats and dogs", model, project=self.project,
+                          policy=self.policy, conversation=history)
+        self.assertEqual(result.status, "answered")
+        self.assertEqual(result.model_calls, 1)
+
     def test_ambiguous_workbooks_require_a_filename(self):
         (self.folder / "other.xlsx").write_bytes(self.before)
         result = run_task("Make an example table in it", Mock(), project=self.project, policy=self.policy)

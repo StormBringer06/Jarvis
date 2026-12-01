@@ -88,7 +88,7 @@ class WebAppTests(unittest.TestCase):
         workbook.save(path)
         workbook.close()
         before = path.read_bytes()
-        job = self.start("can you make a table in it with some example data")
+        job = self.start("make an example table in it with some test data")
         request = self.pending(job, "project_read")
         job.decide(request["id"], True)
         change = self.pending(job, "file_write")

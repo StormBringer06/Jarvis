@@ -8,6 +8,7 @@ Select the workbook's project in the web app and ask:
 
 ```text
 Can you make a table in it with some example data?
+Make an example table in it with some test data
 Add an example table in test.xlsx
 ```
 
