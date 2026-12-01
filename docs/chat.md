@@ -1,6 +1,6 @@
 # Persistent chat and project management
 
-For a browser interface with permission pop-ups, double-click `launch_jarvis.pyw`.
+For a browser interface with permission pop-ups, double-click the `Jarvis` shortcut.
 See [local web app usage](web-app.md). The commands below remain available for
 testing and maintenance.
 

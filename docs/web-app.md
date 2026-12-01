@@ -1,9 +1,13 @@
 # Temporary local chat app
 
-Double-click `launch_jarvis.pyw` in the Jarvis folder. It starts a hidden local
+Double-click the `Jarvis` shortcut (`Jarvis.lnk`) in the Jarvis folder. It starts a hidden local
 server and opens `http://127.0.0.1:8765` in your browser. Running it again reopens
 the existing app. The existing virtual environment and requirements must be
-installed; Windows needs the normal Python association for `.pyw` files. Startup
+installed. The shortcut calls the environment's Python directly, so no Windows
+Python file association is needed. Run the environment's Python with
+`create_launcher.py` after moving the
+folder or setting up a new checkout to recreate this machine-local shortcut.
+`launch_jarvis.pyw` remains the underlying launcher. Startup
 errors appear in a message box; logs are in the ignored `data/ui-server.log`.
 Ollama must be running with `qwen3:4b` for model answers. Arithmetic and explicit
 Git views do not need model inference. The UI adds no packages or paid APIs.

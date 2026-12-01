@@ -26,6 +26,7 @@ workspace/
 .agents/
 .vscode/
 .idea/
+/Jarvis.lnk
 *.pem
 *.key
 credentials*.json

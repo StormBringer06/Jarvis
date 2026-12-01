@@ -5,7 +5,7 @@ Ollama serves a shared local model, Python executes tools, and SQLite stores loc
 project metadata and audit records. No paid model API is required.
 
 For normal use, the temporary [local chat web app](web-app.md) provides project
-selection, conversations and permission pop-ups. Double-click `launch_jarvis.pyw`;
+selection, conversations and permission pop-ups. Double-click the `Jarvis` shortcut;
 the terminal CLI remains available for testing and advanced maintenance.
 
 ## Change from the prototype
