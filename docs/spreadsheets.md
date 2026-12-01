@@ -1,5 +1,15 @@
 # Read-only spreadsheet inspection
 
+Ask “What spreadsheets can you see?” or “List spreadsheets” to discover filenames
+in the selected project (or general workspace). This requests read access in the
+web app and uses one tool call with zero model calls. Nested folders are included;
+protected/hidden/linked paths are excluded. Discovery recognises `.xlsx`, `.xls`,
+`.xlsm`, `.csv`, `.tsv` and `.ods`; only `.xlsx` has the workbook preview workflow.
+It does not open file contents or establish that a named workbook is valid.
+Scans stop at 2,000 entries, 100 results, a bounded output size or two seconds;
+incomplete listings are explicitly labelled. Inaccessible entries also make the
+listing incomplete. The general agent can use this same scoped listing tool.
+
 The `inspect_spreadsheet` capability uses openpyxl locally. It lists sheets and
 declared dimensions, then previews one bounded range with exact sheet/cell
 references. Direct inspection uses zero model calls. No workbook is saved or

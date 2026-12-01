@@ -16,6 +16,7 @@ from project_tools import create_project_tools
 from tools import TOOLS
 from tools import WORKSPACE
 from web_tools import requested_urls, normalise_url, create_web_tools
+from file_discovery import create_discovery_tools
 
 
 @dataclass
@@ -146,6 +147,18 @@ def workbook_paths(task: str) -> list[str]:
     remainder = re.sub(r"[\"'][^\"']+\.(?:xlsx|xlsm|xls)[\"']", " ", task, flags=re.I)
     plain = re.findall(r"(?<![\w./\\:-])([\w.-]+(?:[/\\][\w.-]+)*\.(?:xlsx|xlsm|xls))(?![\w.])", remainder, re.I)
     return list(dict.fromkeys(path.replace("\\", "/") for path in quoted + plain))
+
+
+def list_spreadsheets(task: str, context: Context) -> TaskResult:
+    effect = Effect.PROJECT_READ if context.project else Effect.WORKSPACE_READ
+    root = context.project["root_path"] if context.project else None
+    if not context.policy.authorise(effect, root, operation="List spreadsheet filenames"):
+        return TaskResult("list_spreadsheets", "needs_permission", "unverified",
+                          "Spreadsheet filename discovery was not authorised for this task.")
+    receipt = context.registry.call("list_spreadsheets", {}, context.policy, context.budget)
+    ok = receipt.status == "succeeded" and receipt.artifact.get("ok") is True
+    return TaskResult("list_spreadsheets", "completed" if ok and receipt.artifact.get("complete") else "partial" if ok else "failed",
+                      "file_listing_evidence" if ok else "unverified", receipt.content)
 
 
 def inspect_spreadsheet(task: str, context: Context) -> TaskResult:
@@ -346,6 +359,7 @@ CAPABILITIES = {
         Capability("propose_edit", "Prepare exact project-file replacements for separate human approval", prepare_edit),
         Capability("inspect_source", "Read-only source inspection with file/line evidence", inspect_source),
         Capability("inspect_spreadsheet", "Read-only XLSX sheet listing and typed cell/formula previews", inspect_spreadsheet),
+        Capability("list_spreadsheets", "Bounded spreadsheet filename discovery without model calls or workbook reads", list_spreadsheets),
         Capability("read_web", "Bounded public HTTPS page reads with source URLs and retrieval evidence", read_web),
         Capability("inspect_git", "Read-only local Git MCP status, diffs and recent commits", inspect_git),
     ]
@@ -365,6 +379,10 @@ def choose_capability(task: str) -> str:
         return "inspect_git"
     if requested_urls(task) and re.search(r"\b(?:read|fetch|open|inspect|retrieve)\b", task, re.I):
         return "read_web"
+    nouns = r"(?:spreadsheets|workbooks|excel files|spreadsheet files)"
+    location = r"(?:\s+(?:here|in (?:this|the|my|our|the selected) (?:project|folder|workspace)))?"
+    if re.fullmatch(rf"\s*(?:please\s+)?(?:(?:what|which)\s+{nouns}\s+(?:can you see|can you access|are available|are there|do you see)|(?:can you\s+)?(?:list|show|find)\s+(?:(?:me|all|the|available)\s+)*{nouns}){location}\s*[?.!]?\s*", task, re.I):
+        return "list_spreadsheets"
     if workbook_paths(task) and re.search(r"\b(?:inspect|read|preview|list|show)\b", task, re.I):
         return "inspect_spreadsheet"
     if re.search(r"\b(?:source code|source files|codebase)\b", task, re.I) or (
@@ -451,12 +469,17 @@ def run_task(task: str, model, *, project=None, policy=None, capability="auto", 
         from spreadsheet_tools import create_spreadsheet_tools
     except ImportError:
         create_spreadsheet_tools = None
+    if project is None and resolved_policy.available(Effect.WORKSPACE_READ):
+        for tool in create_discovery_tools(str(WORKSPACE)):
+            registry.register(tool, Effect.WORKSPACE_READ)
     if create_spreadsheet_tools and project is None and resolved_policy.available(Effect.WORKSPACE_READ):
         for tool in create_spreadsheet_tools(str(WORKSPACE)):
             registry.register(tool, Effect.WORKSPACE_READ)
     if project and resolved_policy.available(Effect.PROJECT_READ, project["root_path"]):
         try:
             for tool in create_project_tools(project["root_path"]):
+                registry.register(tool, Effect.PROJECT_READ, project["root_path"])
+            for tool in create_discovery_tools(project["root_path"]):
                 registry.register(tool, Effect.PROJECT_READ, project["root_path"])
             if requested == "propose_edit":
                 from edit_tools import create_edit_tools

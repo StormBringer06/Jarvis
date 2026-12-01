@@ -19,6 +19,8 @@ and gives a misleading common `approved` flag.
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.
 `spreadsheet_tools.py` supplies bounded read-only XLSX metadata and cell previews;
+`file_discovery.py` supplies bounded spreadsheet filename discovery without model
+calls or workbook parsing, through the same permission-controlled registry.
 `scoped_files.py` shares path restrictions with source-file tools.
 `web_tools.py` handles bounded public HTTPS reads with exact per-task URL grants.
 `sessions.py` owns persistent chat and next-task grants; `project_selection.py`

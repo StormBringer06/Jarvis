@@ -65,6 +65,20 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(memory.get_session(job.session_id)["title"], "2 + 2")
         self.model.invoke.assert_not_called()
 
+    def test_spreadsheet_discovery_requests_access_then_lists_without_model(self):
+        self.project()
+        (self.root / "test.xlsx").write_bytes(b"Listing must not parse workbook contents")
+        job = self.start("what spreadsheets can you see")
+        request = self.pending(job, "project_read")
+        self.assertEqual(request["scope"], str(self.root))
+        self.model.invoke.assert_not_called()
+        job.decide(request["id"], True)
+        result = self.finish(job)
+        self.assertEqual(result["result"]["status"], "completed")
+        self.assertIn("test.xlsx", result["result"]["text"])
+        self.assertEqual((result["result"]["tool_calls"], result["result"]["model_calls"]), (1, 0))
+        self.model.invoke.assert_not_called()
+
     def test_tool_waits_for_approval_then_continues_same_run(self):
         self.project()
         self.script_read(2)
