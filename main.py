@@ -10,7 +10,7 @@ from memory import init_database, list_projects, save_run
 
 
 def resolve_project(task, projects, explicit=None, general=False):
-    """Recognize unambiguous project names; an active-project hint grants nothing."""
+    """Recognise unambiguous project names; an active-project hint grants nothing."""
     if general:
         return None, None
     if explicit:
@@ -28,13 +28,18 @@ def cli():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--project", help="Registered project name; does not grant filesystem permission")
     scope.add_argument("--general", action="store_true", help="Do not select a project")
-    parser.add_argument("--allow-project-read", action="store_true", help="Authorize reads in the selected project's root for this task")
-    parser.add_argument("--no-workspace-read", action="store_true", help="Disable the general workspace text reader")
+    parser.add_argument("--allow-project-read", action="store_true", help="Authorise reads in the selected project's root for this task")
+    parser.add_argument("--no-workspace-read", action="store_true", help="Disable general workspace text and workbook readers")
+    parser.add_argument("--workbook", help="Relative .xlsx path in the selected project or general workspace")
+    parser.add_argument("--sheet", help="Exact worksheet name to preview")
+    parser.add_argument("--range", dest="cell_range", help="Bounded worksheet range, e.g. A1:F10")
     parser.add_argument("--capability", default="auto", choices=["auto", *CAPABILITIES])
     parser.add_argument("--list-capabilities", action="store_true")
     parser.add_argument("--task", help="Task text; otherwise prompt interactively")
     parser.add_argument("--model", default="qwen3:4b", help="Installed local Ollama model")
     args = parser.parse_args()
+    if (args.workbook or args.sheet or args.cell_range) and args.capability not in {"auto", "inspect_spreadsheet"}:
+        parser.error("Workbook options require --capability auto or inspect_spreadsheet")
     if args.list_capabilities:
         for capability in CAPABILITIES.values():
             print(f"{capability.name}: {capability.description}")
@@ -50,7 +55,8 @@ def cli():
                     project_read_roots=frozenset([project["root_path"]]) if args.allow_project_read else frozenset())
     model = ChatOllama(model=args.model, temperature=0, num_ctx=4096, reasoning=False,
                        num_predict=700, client_kwargs={"timeout": 120})
-    result = run_task(task, model, project=project, policy=policy, capability=args.capability)
+    result = run_task(task, model, project=project, policy=policy, capability=args.capability,
+                      workbook=args.workbook, sheet=args.sheet, cell_range=args.cell_range)
     save_run(project["id"] if project else None, task, result)
     print("\n" + result.text)
     print(f"\nStatus: {result.status} | Verification: {result.verification}")

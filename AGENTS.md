@@ -1,11 +1,15 @@
 # Project workflow
 
+Use British English consistently in code identifiers, comments, docstrings,
+user-facing text, documentation, and Git commit messages. Preserve exact external
+API names, protocol fields, and quoted source text where compatibility requires it.
+
 Use Git for versioning. The user has requested pushes to
 `https://github.com/StormBringer06/Jarvis.git`.
 
 Commit coherent, verified changes with descriptive messages and push to the
 configured remote after completing requested work. Check remote history first;
-do not overwrite remote history or force-push without explicit authorization.
+do not overwrite remote history or force-push without explicit authorisation.
 
 Keep virtual environments, credentials, local project registries, task history,
 and personal workspace contents out of Git. Respect `.gitignore`.

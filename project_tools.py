@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from langchain_core.tools import tool
 from source_inspection import python_evidence
+from scoped_files import IGNORED_DIRS, resolve_read_path
 
 ALLOWED_EXTENSIONS = {
     ".py", ".js", ".jsx", ".ts", ".tsx",
@@ -11,11 +12,6 @@ ALLOWED_EXTENSIONS = {
     ".sql", ".csv"
 }
 
-IGNORED_DIRS = {
-    ".git", ".venv", "venv", "node_modules",
-    "__pycache__", ".next", "dist", "build", "data",
-    ".aws", ".ssh", ".codex", ".agents"
-}
 
 MAX_FILE_BYTES = 100_000
 MAX_OUTPUT_CHARS = 2400
@@ -31,33 +27,7 @@ def create_project_tools(project_root: str):
         raise ValueError("Invalid project directory")
 
     def safe_path(relative_path: str) -> Path:
-        candidate = Path(relative_path)
-
-        if candidate.is_absolute() or candidate.drive or not candidate.parts:
-            raise ValueError("Absolute paths are forbidden")
-
-        if any(
-            part.casefold() in IGNORED_DIRS or part == ".."
-            or part.startswith(".") or ":" in part
-            for part in candidate.parts
-        ):
-            raise ValueError("Protected directory")
-
-        current = root
-        for part in candidate.parts:
-            current = current / part
-            if current.is_symlink() or current.is_junction():
-                raise ValueError("Linked paths are forbidden")
-        resolved = current.resolve()
-
-        if not resolved.is_relative_to(root):
-            raise ValueError("Path outside project")
-
-        if any(word in resolved.name.casefold() for word in (
-            "secret", "credential", "password", "token"
-        )):
-            raise ValueError("Protected filename")
-        return resolved
+        return resolve_read_path(root, relative_path)
 
     def readable_paths():
         scanned = 0

@@ -12,7 +12,7 @@ TOPICS = {
 def python_evidence(text: str, query: str, max_chars: int = 1800) -> tuple[str, list[int]]:
     """Return bounded static facts with their source lines, selected by topic.
 
-    Facts describe syntax, not observed runtime behavior. No source code executes.
+    Facts describe syntax, not observed runtime behaviour. No source code executes.
     Each fact is indivisible: truncation never leaves a broken code excerpt.
     """
     tree = ast.parse(text)

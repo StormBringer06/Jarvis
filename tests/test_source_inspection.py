@@ -41,7 +41,7 @@ class SourceEvidenceTests(unittest.TestCase):
         for answer in ("[other.py:10]", "[router.py:15]", "[router.py:10-20]", "No citations"):
             self.assertTrue(main.citation_errors(answer, reads, ["router.py"]))
 
-    def test_compaction_does_not_authorize_citations_to_hidden_facts(self):
+    def test_compaction_does_not_authorise_citations_to_hidden_facts(self):
         call = dict(name="inspect_python_file", args={}, id="1", type="tool_call")
         artifact = dict(ok=True, path="a.py", kind="python_structure", lines=[1, 999])
         messages = [AIMessage(content="", tool_calls=[call]), ToolMessage(
@@ -93,7 +93,7 @@ class SourceEvidenceTests(unittest.TestCase):
             model.invoke.return_value = main.SourceAnswer(points=[
                 main.SourcePoint(explanation="Unsupported", file=path, line=line)], limitations=[])
             with patch.object(main, "llm", model), self.assertRaises(ValueError):
-                main.summarize_source_file(message, "Explain routing", "")
+                main.summarise_source_file(message, "Explain routing", "")
 
     def test_rejected_explanation_is_replaced_by_actual_source_evidence(self):
         call = dict(name="inspect_python_file", args={}, id="1", type="tool_call")
