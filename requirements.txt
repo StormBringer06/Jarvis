@@ -3,3 +3,4 @@ langchain-ollama==1.2.0
 pydantic==2.14.4
 openpyxl==3.1.5
 defusedxml==0.7.1
+certifi==2026.11.20

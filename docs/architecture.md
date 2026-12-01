@@ -16,6 +16,7 @@ and gives a misleading common `approved` flag.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.
 `spreadsheet_tools.py` supplies bounded read-only XLSX metadata and cell previews;
 `scoped_files.py` shares path restrictions with source-file tools.
+`web_tools.py` handles bounded public HTTPS reads with exact per-task URL grants.
 `source_workflow.py` retains the earlier prototype and reusable source explanation
 helpers; its old graph is not the CLI runtime. `source_inspection.py` extracts
 Python syntax facts without executing the inspected code.
@@ -33,6 +34,7 @@ coordinator, not a complete planner for arbitrary multi-step tasks.
 | `completed` / `tool_result` | Arithmetic result comes directly from the Python calculator |
 | `completed` / `source_evidence` | Requested source files were inspected and citation locations checked; interpretation remains unverified |
 | `completed` / `spreadsheet_evidence` | Requested workbook metadata/range was read; formulas were not recalculated and cached values are unverified |
+| `completed` / `web_evidence` | Public page text was retrieved with source URLs/time; independent factual verification was not performed |
 | `partial` | Some work could not finish; receipts/evidence and gaps are reported |
 | `needs_input` | More information or an explicit project is required |
 | `needs_permission` | The selected project has no read grant for this task |
@@ -63,7 +65,8 @@ LLM routing from `router.py` remains experimental and is not used to grant acces
 `--allow-project-read` grants reads only in the selected root for this invocation.
 General workspace `.txt` and `.xlsx` reads are available without a project and can be disabled
 with `--no-workspace-read`. Workspace files are not exposed when a project is
-selected. Writes, shell commands, network operations, and external submissions
+selected. Web reads require `--allow-web` and exact user-supplied URLs; project
+selection grants no network access. Writes, shell commands and external submissions
 have no policy grants in this release, including if an effectful test tool is
 registered. There is no automatic approval based on model output.
 
@@ -81,6 +84,7 @@ From PowerShell in the project directory:
 .\.venv\Scripts\python.exe main.py --general --task "Explain Python dictionaries"
 .\.venv\Scripts\python.exe main.py --project Jarvis --allow-project-read --task "Read main.py, memory.py and router.py and explain routing and memory retrieval"
 .\.venv\Scripts\python.exe main.py --general --workbook "expenses.xlsx" --sheet "Expenses" --range A1:F10 --task "Preview the selected cells"
+.\.venv\Scripts\python.exe main.py --general --allow-web --url https://www.python.org/ --task "Read this page"
 .\.venv\Scripts\python.exe -m unittest discover -s tests -q
 ```
 
@@ -94,8 +98,9 @@ The CLI appends local audit logs; regression tests use temporary databases.
    selection, typed range previews, formula/cache separation, and fixture tests.
    See [spreadsheet usage and limits](spreadsheets.md). Aggregation and editing are
    future work; edits require a concrete diff/backup/approval workflow.
-2. Add web research through a reviewed free/local integration, returning URLs and
-   retrieval evidence. Distinguish public reads from authenticated/external writes.
+2. Public HTTPS retrieval and URL-based summaries are implemented. See [web usage
+   and limits](web.md). Search, JavaScript and authenticated browsing remain future
+   integrations; public reads are separate from external writes.
 3. Add an MCP adapter behind the same registry, with trusted configuration, reviewed
    servers, explicit effects, timeouts, schemas, and per-server scope/cost checks.
    MCP is an interoperability protocol, not a replacement for host permissions.

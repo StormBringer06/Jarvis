@@ -7,6 +7,7 @@ from langchain_ollama import ChatOllama
 from capabilities import Policy
 from coordinator import CAPABILITIES, run_task
 from memory import init_database, list_projects, save_run
+from web_tools import normalise_url, requested_urls
 
 
 def resolve_project(task, projects, explicit=None, general=False):
@@ -33,6 +34,8 @@ def cli():
     parser.add_argument("--workbook", help="Relative .xlsx path in the selected project or general workspace")
     parser.add_argument("--sheet", help="Exact worksheet name to preview")
     parser.add_argument("--range", dest="cell_range", help="Bounded worksheet range, e.g. A1:F10")
+    parser.add_argument("--url", action="append", default=[], help="Public HTTPS URL to read; repeat for multiple pages")
+    parser.add_argument("--allow-web", action="store_true", help="Authorise reads of the explicitly supplied task URLs")
     parser.add_argument("--capability", default="auto", choices=["auto", *CAPABILITIES])
     parser.add_argument("--list-capabilities", action="store_true")
     parser.add_argument("--task", help="Task text; otherwise prompt interactively")
@@ -40,6 +43,10 @@ def cli():
     args = parser.parse_args()
     if (args.workbook or args.sheet or args.cell_range) and args.capability not in {"auto", "inspect_spreadsheet"}:
         parser.error("Workbook options require --capability auto or inspect_spreadsheet")
+    if args.url and (args.workbook or args.sheet or args.cell_range):
+        parser.error("Use workbook options and URL options in separate tasks")
+    if args.url and args.capability not in {"auto", "read_web", "general"}:
+        parser.error("URL options require --capability auto, read_web or general")
     if args.list_capabilities:
         for capability in CAPABILITIES.values():
             print(f"{capability.name}: {capability.description}")
@@ -51,12 +58,20 @@ def cli():
         parser.error(error)
     if args.allow_project_read and project is None:
         parser.error("--allow-project-read requires a selected project")
+    urls = args.url or requested_urls(task)
+    try:
+        web_grants = frozenset(normalise_url(url) for url in urls) if args.allow_web else frozenset()
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.allow_web and not urls:
+        parser.error("--allow-web requires explicit URLs; it does not enable unrestricted browsing")
     policy = Policy(workspace_read=not args.no_workspace_read,
-                    project_read_roots=frozenset([project["root_path"]]) if args.allow_project_read else frozenset())
+                    project_read_roots=frozenset([project["root_path"]]) if args.allow_project_read else frozenset(),
+                    web_read_urls=web_grants)
     model = ChatOllama(model=args.model, temperature=0, num_ctx=4096, reasoning=False,
                        num_predict=700, client_kwargs={"timeout": 120})
     result = run_task(task, model, project=project, policy=policy, capability=args.capability,
-                      workbook=args.workbook, sheet=args.sheet, cell_range=args.cell_range)
+                      workbook=args.workbook, sheet=args.sheet, cell_range=args.cell_range, urls=args.url)
     save_run(project["id"] if project else None, task, result)
     print("\n" + result.text)
     print(f"\nStatus: {result.status} | Verification: {result.verification}")

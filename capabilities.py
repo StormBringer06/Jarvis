@@ -26,17 +26,27 @@ class Effect(StrEnum):
 class Policy:
     workspace_read: bool = True
     project_read_roots: frozenset[str] = frozenset()
+    web_read_urls: frozenset[str] = frozenset()
+
+    def permits_url(self, url) -> bool:
+        from web_tools import normalise_url
+        try:
+            return normalise_url(url) in {normalise_url(grant) for grant in self.web_read_urls}
+        except (ValueError, TypeError):
+            return False
 
     def permits(self, effect: Effect, root: str | None = None) -> bool:
         if effect == Effect.COMPUTE:
             return True
         if effect == Effect.WORKSPACE_READ:
             return self.workspace_read
+        if effect == Effect.NETWORK:
+            return bool(self.web_read_urls)
         if effect == Effect.PROJECT_READ and root:
             resolved = str(Path(root).resolve()).casefold()
             return any(str(Path(grant).resolve()).casefold() == resolved
                        for grant in self.project_read_roots)
-        # No write, command, network, or submission grant exists in this release.
+        # No write, command or submission grant exists in this release.
         return False
 
 
@@ -104,6 +114,8 @@ class ToolRegistry:
             error = ("Tool budget exceeded" if over_budget else
                      "Unknown tool" if entry is None else
                      "Permission denied" if not policy.permits(entry.effect, entry.root) else None)
+            if error is None and entry.effect == Effect.NETWORK and not policy.permits_url(call.get("args", {}).get("url")):
+                error = "URL was not explicitly granted for this task"
             if error:
                 results.append(Receipt(call["id"], name, effect, "denied", error))
                 continue
