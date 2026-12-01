@@ -1,7 +1,7 @@
 # Public web search and page retrieval
 
 Jarvis can search the public web and read explicitly supplied public HTTPS URLs.
-It uses Python's HTTP/TLS/HTML implementations and DuckDuckGo's public HTML
+It uses Python's HTTP/TLS/HTML implementations and Bing's public HTML search
 results, without a paid search API, API key or browser service. Search-result
 pages are not opened automatically; reading one requires a separate exact-URL grant.
 JavaScript rendering, authenticated browsing and form submissions are unsupported.

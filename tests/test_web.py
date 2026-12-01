@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from email.message import Message
+import base64
 import ipaddress
 import socket
 import time
@@ -189,14 +190,15 @@ class WebTests(unittest.TestCase):
         self.assertTrue(result.artifact["retrieved_at"])
 
     def test_search_returns_public_result_links_without_opening_them(self):
-        markup = ('<html><body><div class="result">'
-                  '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fguide">A useful guide</a>'
-                  '</div></body></html>')
+        encoded = base64.urlsafe_b64encode(b"https://example.org/guide").decode().rstrip("=")
+        markup = (f'<html><body><li class="b_algo"><h2>'
+                  f'<a href="https://www.bing.com/ck/a?u=a1{encoded}">A useful guide</a>'
+                  '</h2></li></body></html>')
         with patch("web_tools._resolve", return_value=(socket.AF_INET, "8.8.8.8")), \
              self.mocked_page(Response(markup)) as connection:
             data = fetch_search_results("useful guide")
         self.assertEqual(connection.call_args.args[0],
-                         "https://html.duckduckgo.com/html/?q=useful+guide")
+                         "https://www.bing.com/search?q=useful+guide")
         self.assertEqual(data["results"], [{"title": "A useful guide", "url": "https://example.org/guide"}])
         self.assertEqual(connection.call_count, 1)
 
@@ -215,7 +217,7 @@ class WebTests(unittest.TestCase):
                                Policy(web_search_queries=frozenset(["cats"])), Budget())
         self.assertEqual(denied.status, "denied")
         with patch("web_tools.fetch_search_results", return_value={
-                "ok": True, "kind": "web_search", "query": "cats", "provider": "DuckDuckGo",
+                "ok": True, "kind": "web_search", "query": "cats", "provider": "Bing",
                 "retrieved_at": "now", "results": []}):
             allowed = registry.call("search_public_web", {"query": "cats"},
                                     Policy(web_search_queries=frozenset(["cats"])), Budget())
@@ -299,7 +301,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual((denied.status, denied.tool_calls), ("needs_permission", 0))
         policy = Policy(web_search_queries=frozenset(["cats"]))
         with patch("web_tools.fetch_search_results", return_value={
-                "ok": True, "kind": "web_search", "query": "cats", "provider": "DuckDuckGo",
+                "ok": True, "kind": "web_search", "query": "cats", "provider": "Bing",
                 "results": [{"title": "Cats", "url": "https://example.com/"}], "retrieved_at": "now"}):
             result = run_task(task, Mock(), policy=policy)
         self.assertEqual((result.status, result.verification, result.tool_calls),
@@ -316,7 +318,7 @@ class WebTests(unittest.TestCase):
         ]
         policy = Policy(web_search_queries=frozenset(["cats"]))
         with patch("web_tools.fetch_search_results", return_value={
-                "ok": True, "kind": "web_search", "query": "cats", "provider": "DuckDuckGo",
+                "ok": True, "kind": "web_search", "query": "cats", "provider": "Bing",
                 "retrieved_at": "now", "captured_bytes_sha256": "hash",
                 "results": [{"title": "Cat guide", "url": "https://example.com/guide"}]}):
             result = run_task("Find sources about cats", model, policy=policy, capability="general")

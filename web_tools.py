@@ -1,11 +1,12 @@
 """Bounded public HTTPS reads with exact user-supplied URL grants.
 
-Uses Python's HTTP/TLS/HTML implementations and public DuckDuckGo HTML results;
+Uses Python's HTTP/TLS/HTML implementations and public Bing HTML search results;
 no paid search API, browser service or API key. Validated DNS addresses are pinned
 for the connection, with the original TLS name.
 """
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import base64
 import hashlib
 from html.parser import HTMLParser
 import http.client
@@ -27,7 +28,7 @@ MAX_TEXT = 6000
 MAX_REDIRECTS = 3
 MAX_SECONDS = 15
 MAX_SEARCH_RESULTS = 10
-SEARCH_HOST = "html.duckduckgo.com"
+SEARCH_HOST = "www.bing.com"
 
 
 def normalise_search_query(query: str) -> str:
@@ -202,14 +203,21 @@ class PageText(HTMLParser):
         self.base_url = base_url
         self.result_link = None
         self.search_results = []
+        self.in_bing_result = False
+        self.in_bing_heading = False
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
+        classes = attributes.get("class", "").split()
         if tag == "head":
             self.in_head = True
         if tag == "title":
             self.in_title = True
-        if tag == "a" and "result__a" in attributes.get("class", "").split():
+        if tag == "li" and "b_algo" in classes:
+            self.in_bing_result = True
+        if tag == "h2" and self.in_bing_result:
+            self.in_bing_heading = True
+        if tag == "a" and ("result__a" in classes or self.in_bing_heading):
             self.result_link = {"title": [], "href": attributes.get("href", "")}
         if tag in self.BLOCKED:
             self.hidden.append(tag)
@@ -223,15 +231,25 @@ class PageText(HTMLParser):
             if title and href:
                 target = urljoin(self.base_url, href)
                 parsed = urlsplit(target)
-                if parsed.hostname and parsed.hostname.endswith("duckduckgo.com") and parsed.path.startswith("/l/"):
-                    destination = parse_qs(parsed.query).get("uddg", [])
-                    if destination:
-                        target = destination[0]
+                if parsed.hostname == "www.bing.com" and parsed.path == "/ck/a":
+                    encoded = parse_qs(parsed.query).get("u", [""])[0]
+                    try:
+                        if not encoded.startswith("a1"):
+                            raise ValueError("Unrecognised Bing result URL")
+                        value = encoded[2:]
+                        target = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode("utf-8")
+                    except (ValueError, UnicodeDecodeError):
+                        target = ""
                 try:
-                    self.search_results.append({"title": title[:300], "url": normalise_url(target)})
+                    if target:
+                        self.search_results.append({"title": title[:300], "url": normalise_url(target)})
                 except ValueError:
                     pass
             self.result_link = None
+        if tag == "h2":
+            self.in_bing_heading = False
+        if tag == "li" and self.in_bing_result:
+            self.in_bing_result = False
         if tag in self.hidden:
             self.hidden = self.hidden[:self.hidden.index(tag)]
         if tag == "head":
@@ -326,12 +344,12 @@ def render_page(data):
 
 def fetch_search_results(query):
     query = normalise_search_query(query)
-    url = urlunsplit(("https", SEARCH_HOST, "/html/", urlencode({"q": query}), ""))
+    url = urlunsplit(("https", SEARCH_HOST, "/search", urlencode({"q": query}), ""))
     page = fetch_page(url)
     results = page["search_results"]
     if not results:
         raise ValueError("The search page returned no readable results")
-    return dict(ok=True, kind="web_search", provider="DuckDuckGo", query=query,
+    return dict(ok=True, kind="web_search", provider="Bing", query=query,
                 results=results, retrieved_at=page["retrieved_at"],
                 captured_bytes_sha256=page["captured_bytes_sha256"])
 
