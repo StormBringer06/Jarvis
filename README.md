@@ -1,0 +1,238 @@
+# Jarvis
+
+A local general-purpose assistant built with Python, LangGraph, Ollama and
+SQLite. Jarvis combines conversational answers with permission-controlled tools
+for project files, spreadsheets, public web pages and local Git repositories.
+Model inference runs locally; no paid model API is required.
+
+The main interface is a temporary browser chat app with project selection,
+saved conversations and permission pop-ups. Terminal commands remain available
+for development and testing.
+
+## Current capabilities
+
+| Capability | What Jarvis can do |
+| --- | --- |
+| Conversation | Answer general questions, explain concepts and draft text using the local model. |
+| Calculations | Evaluate supported arithmetic through a deterministic calculator. |
+| Project files | Discover supported files, read bounded excerpts and inspect Python syntax without executing it. |
+| Spreadsheets | Discover spreadsheet filenames and inspect XLSX worksheets, dimensions, cells, formulas and cached values. |
+| Reviewed workbook edits | Propose custom XLSX tables, cell updates, formulas, basic formatting and column widths. A simpler demonstration-table tool is also available. |
+| Reviewed text edits | Propose an exact replacement in an existing supported UTF-8 text/source file. |
+| Public web pages | Read and summarise explicitly supplied public HTTPS URLs after approval. |
+| Local Git | Read status, staged/unstaged diffs and recent commits through a restricted local MCP server. |
+| Projects and conversations | Register existing folders, switch working context and resume saved chats. |
+
+Normal chat uses semantic tool selection: the model chooses from the available
+tools rather than requiring particular spreadsheet request wording. The host
+controls access, budgets and writes. A successful tool call is evidence of what
+ran, not a guarantee that the model's interpretation is correct.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    User[User] --> UI[Browser chat]
+    User --> CLI[Development CLI]
+    UI <--> Host[Local web host and permission pop-ups]
+    Host --> Coordinator[LangGraph coordinator]
+    CLI --> Coordinator
+
+    Coordinator <--> Adapter[Semantic action selection and typed arguments]
+    Adapter <--> Ollama[Ollama: local Qwen3 4B]
+
+    Coordinator --> Registry[Tool registry]
+    Registry --> Policy[Scope, effect and budget checks]
+    Policy <-->|Request and decision| Host
+    Policy -->|Authorised calls| Readers[Calculator and scoped read tools]
+    Policy -->|Authorised preparation| Proposals[Text and workbook proposal tools]
+
+    Readers <--> Files[Selected project files]
+    Readers --> External[Approved public HTTPS pages and local Git MCP]
+    Proposals -->|Store proposed bytes; no file write| Database[(Private SQLite store)]
+    Proposals --> Review[Host-generated complete change review]
+    Review <-->|Separate write approval| Host
+    Review -->|Explicit approval only| Apply[Freshness checks, replacement and byte verification]
+    Apply --> Files
+    Apply -->|Original-byte backups and edit events| Database
+    Coordinator -->|Runs and tool receipts| Database
+    Host <-->|Projects and conversations| Database
+```
+
+The model can request registered tools and prepare proposals. It cannot approve
+its own changes, grant permissions or run arbitrary commands. Read access and
+write approval are separate decisions. The CLI exposes explicit human review,
+approval and rollback operations over the same edit lifecycle.
+
+| Component | Responsibility |
+| --- | --- |
+| `web_app.py`, `ui/` | Local HTTP server, chat interface and host-owned permission prompts. |
+| `main.py`, `sessions.py` | Development CLI and persistent conversation handling. |
+| `coordinator.py` | LangGraph execution, specialist workflows and the general agent loop. |
+| `local_model.py` | Constrained action selection, typed argument generation and bounded generation fallback. |
+| `capabilities.py` | Tool registration, trusted effects, permission policy, task budgets and receipts. |
+| `file_discovery.py`, `spreadsheet_tools.py` | Scoped filename discovery and read-only workbook inspection. |
+| `workbook_changes.py` | Bounded custom workbook plans and OOXML changes. |
+| `editing.py`, `edit_actions.py` | Stored proposals, complete reviews, approval tokens, backups, verified writes and rollback. |
+| `web_tools.py`, `mcp_adapter.py` | Restricted public-page retrieval and the reviewed local Git MCP profile. |
+| `memory.py` | SQLite projects, sessions, run records and tool events. |
+
+See [the architecture guide](docs/architecture.md) and
+[semantic tool selection](docs/semantic-agent.md) for execution details.
+
+## Installation
+
+The launcher targets Windows. The current development environment uses Python
+3.12. Install Python, Git and Ollama, then run these one-time setup commands in
+PowerShell:
+
+```powershell
+git clone https://github.com/StormBringer06/Jarvis.git
+cd Jarvis
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+ollama pull qwen3:4b
+```
+
+Create the machine-local Windows shortcut:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install pywin32
+.\.venv\Scripts\python.exe create_launcher.py
+```
+
+Keep Ollama running, then double-click **Jarvis** (`Jarvis.lnk`) in the project
+folder. The shortcut starts a hidden local server and opens
+`http://127.0.0.1:8765`. Normal interaction then takes place in the browser.
+Run `create_launcher.py` again if you move the checkout. The shortcut uses the
+virtual environment directly and does not require a Python file association.
+
+For development, the server can also be started directly:
+
+```powershell
+.\.venv\Scripts\python.exe web_app.py --no-browser
+```
+
+Dependencies and model downloads need network access during setup. Model
+inference stays local; approved web-page tools make their own network requests.
+
+## Everyday use
+
+1. Open the app and choose **Add a project** to register an existing folder.
+2. Select that project under **Working context**, or choose **General** for
+   conversation without a selected project.
+3. Write a request and choose **Send message**, or press **Ctrl + Enter**.
+4. Approve or deny any requested access in the permission pop-up.
+5. For a file change, review the complete proposed change and separately approve
+   the write. Preparing a proposal does not change the file.
+
+Example requests:
+
+- “What spreadsheets can you see in this project?”
+- “Read main.py and explain how it works.”
+- “In expenses.xlsx on Expenses, change B2 to 11 and format it with two decimal places.”
+- “In sales.xlsx on Data, create a table with Product, Quantity and Price columns, using some example data.”
+- “Replace the heading in notes.txt with Meeting notes.”
+- “Read https://www.python.org/ and summarise the page.”
+
+Use **Task details** for optional workbook, worksheet, cell range and Git view
+settings. Use **New chat** for a separate conversation and **Your chats** to
+resume an existing one.
+
+### Project folders and switching
+
+Files do **not** need to live inside the Jarvis directory. A registered project
+can point to another existing folder accessible to your Windows account.
+Supported file tools stay within the selected root and apply additional path,
+file-type and size restrictions. Registering a folder does not grant access.
+
+Switching the working context changes the scope used for subsequent tasks and
+the history displayed in the UI. The model receives bounded conversation
+reference for the current session and project. Saved history does not restore
+permissions. You cannot switch projects or chats while a task is active.
+
+### Permissions and data
+
+- Read approval covers the displayed scope for the current task. A later task
+  asks again. Git reads require their own approval as well as project access.
+- Web access is limited to the exact public HTTPS URLs supplied for the task.
+- Every supported file write requires a separate complete review and approval.
+  Approval is bound to the stored proposal and original file state; stale files
+  are refused and original bytes are retained for rollback.
+- The model has no approval/apply tool. Its text cannot authorise a write.
+- Chats, project registrations, audit records and backups are stored locally in
+  the ignored `data/` directory, principally `data/jarvis.db`.
+- Active execution and task grants are held in memory. Restarting the server
+  does not resume an interrupted tool call or restore its permissions.
+
+These are application-level controls, not a hardened operating-system sandbox.
+The web app is intended for one local user and binds to `127.0.0.1`; do not
+publish it through a tunnel or reverse proxy.
+
+## Current limits
+
+- The local Qwen3 4B model can misunderstand requests or choose unsuitable tools.
+  Review proposed changes and treat model answers as unverified.
+- Workbook edits currently support existing transitional `.xlsx` files up to
+  2 MiB compressed and 8 MiB expanded. Each proposal affects at most 200 cells,
+  with matrices/ranges limited to 50 rows and 20 columns within the first
+  10,000 rows. Unsupported features are refused rather than rewritten.
+- Jarvis does not calculate formulas. Data changes invalidate formula caches
+  and request recalculation when opened in Excel. Formatting-only changes do
+  not request recalculation.
+- Protected worksheets, macro-enabled/encrypted/signed workbooks and several
+  advanced Excel features are unsupported. See the detailed editing profile.
+- Rollback exists through the explicit CLI review workflow; the temporary web
+  UI does not yet have rollback controls.
+- Arbitrary shell execution, generic file creation/deletion, Git commits/pushes,
+  external submissions, web search and authenticated browsing are not agent tools.
+- Tool calls and model calls have separate per-task budgets in the `Budget`
+  dataclass in `capabilities.py`. Selection, argument generation and any fallback
+  each consume model-call allowance; approval does not reset a task's budget.
+
+## Development and verification
+
+Run the isolated offline regression suite:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Tests use temporary databases and fixture files. Do not use the older root-level
+`test_memory.py` as an isolated regression test: it writes sample task history.
+
+With Ollama running, run the live model evaluations separately:
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluations.semantic_agent
+.\.venv\Scripts\python.exe -m evaluations.workbook_conversation
+```
+
+Run these **one at a time** to avoid queued inference requests timing out. The
+semantic evaluation checks discovery, example proposals, missing data and ordinary
+chat without approving writes. The workbook conversation uses temporary fixtures
+and simulated approvals to check custom data, formulas, formatting, rejection,
+approval, follow-up editing and exact rollback. These checks do not certify
+Excel's application rendering or calculation behaviour.
+
+For CLI maintenance and capability discovery:
+
+```powershell
+.\.venv\Scripts\python.exe main.py --list-capabilities
+.\.venv\Scripts\python.exe main.py --list-projects
+```
+
+Keep environments, credentials, personal workspaces, databases and machine-local
+shortcuts out of Git. See `.gitignore` and [the project workflow](AGENTS.md).
+
+## Further documentation
+
+- [Local web app and permission pop-ups](docs/web-app.md)
+- [Architecture and expansion plans](docs/architecture.md)
+- [Semantic tool selection and model budgets](docs/semantic-agent.md)
+- [Spreadsheet inspection](docs/spreadsheets.md)
+- [Reviewed workbook changes and supported limits](docs/spreadsheet-editing.md)
+- [Reviewed text edits and rollback](docs/editing.md)
+- [Public web-page retrieval](docs/web.md)
+- [Local Git through MCP](docs/mcp.md)
+- [CLI conversations and project management](docs/chat.md)
