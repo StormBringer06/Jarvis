@@ -19,6 +19,9 @@ and gives a misleading common `approved` flag.
 `web_tools.py` handles bounded public HTTPS reads with exact per-task URL grants.
 `sessions.py` owns persistent chat and next-task grants; `project_selection.py`
 shares deterministic selection between chat and single-task execution.
+`editing.py` owns immutable edit proposals, review tokens, backups and replacement;
+`edit_tools.py` exposes proposal preparation, while `edit_actions.py` contains
+human-only review/approval/rollback operations.
 `source_workflow.py` retains the earlier prototype and reusable source explanation
 helpers; its old graph is not the CLI runtime. `source_inspection.py` extracts
 Python syntax facts without executing the inspected code.
@@ -42,6 +45,8 @@ coordinator, not a complete planner for arbitrary multi-step tasks.
 | `needs_permission` | The selected project has no read grant for this task |
 | `unsupported` | The explicitly requested capability is not installed |
 | `failed` | A handler/model/tool failed; executed tool receipts are retained |
+| `needs_approval` / `proposal` | A complete edit diff is ready; the project file remains unchanged |
+| `completed` / `file_write_evidence` | An explicitly approved edit was written and byte-verified; functional correctness remains unverified |
 
 A successful tool invocation does not prove its natural-language interpretation.
 Valid source lines do not prove that a claim follows from those lines. No model
@@ -72,9 +77,10 @@ resuming; conversation persistence never restores permission.
 General workspace `.txt` and `.xlsx` reads are available without a project and can be disabled
 with `--no-workspace-read`. Workspace files are not exposed when a project is
 selected. Web reads require `--allow-web` and exact user-supplied URLs; project
-selection grants no network access. Writes, shell commands and external submissions
-have no policy grants in this release, including if an effectful test tool is
-registered. There is no automatic approval based on model output.
+selection grants no network access. Generic writes, shell commands and external
+submissions remain denied. Exact text-file edits can be proposed under a project
+read grant and applied only by the separate human host approval workflow. No
+model tool can approve/apply, and no unrestricted file-write grant is introduced.
 
 Per task: at most five dispatched tool calls and six model calls, sequentially.
 An oversized tool batch executes nothing. Rejected calls receive error receipts
@@ -112,8 +118,10 @@ The CLI appends local audit logs; regression tests use temporary databases.
    servers, explicit effects, timeouts, schemas, and per-server scope/cost checks.
    MCP is an interoperability protocol, not a replacement for host permissions.
    No MCP transport/server is connected by this change.
-4. Add task-bound approvals for writes/tests/commands, checked against a concrete
-   operation, root, arguments and content hash, with backups and verification.
+4. Task-bound text-edit approvals, complete diffs, original-byte backups, stale
+   checks and separately approved rollback are implemented; see [editing usage](editing.md).
+   New files, spreadsheet editing, test/command execution and other side effects
+   require their own reviewed capabilities and verification.
 5. Session IDs, resumable terminal chat, scoped turn history and project-management
    commands are implemented; see [chat usage](chat.md). A browser UI and mid-tool
    LangGraph checkpoints remain future work. Execution state, conversation history,

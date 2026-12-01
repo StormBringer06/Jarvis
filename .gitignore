@@ -14,6 +14,7 @@ workspace/
 *.db-*
 *.sqlite*
 *.log
+.jarvis-edit-*.tmp
 
 # Credentials and machine-specific configuration
 .env

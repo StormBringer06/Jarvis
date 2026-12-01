@@ -23,6 +23,16 @@ def cli():
     parser.add_argument("--range", dest="cell_range", help="Bounded worksheet range, e.g. A1:F10")
     parser.add_argument("--url", action="append", default=[], help="Public HTTPS URL to read; repeat for multiple pages")
     parser.add_argument("--allow-web", action="store_true", help="Authorise reads of the explicitly supplied task URLs")
+    parser.add_argument("--edit-file", help="Existing relative text/source file for an exact replacement proposal")
+    parser.add_argument("--find", dest="old_text", help="Exact old text, matching once")
+    parser.add_argument("--replace", dest="new_text", help="Replacement text; empty string removes the match")
+    edits = parser.add_mutually_exclusive_group()
+    edits.add_argument("--review-edit", metavar="ID")
+    edits.add_argument("--approve-edit", metavar="ID")
+    edits.add_argument("--rollback-edit", metavar="ID")
+    edits.add_argument("--reject-edit", metavar="ID")
+    edits.add_argument("--edit-status", metavar="ID")
+    parser.add_argument("--review-token", help="Token printed by the full proposal review")
     parser.add_argument("--capability", default="auto", choices=["auto", *CAPABILITIES])
     management = parser.add_mutually_exclusive_group()
     management.add_argument("--list-capabilities", action="store_true")
@@ -37,6 +47,19 @@ def cli():
     parser.add_argument("--task", help="Task text; otherwise prompt interactively")
     parser.add_argument("--model", default="qwen3:4b", help="Installed local Ollama model")
     args = parser.parse_args()
+    edit_action = next(((action, proposal) for action, proposal in [
+        ("review", args.review_edit), ("approve", args.approve_edit), ("rollback", args.rollback_edit),
+        ("reject", args.reject_edit), ("status", args.edit_status)] if proposal), None)
+    edit_options = any(value is not None for value in (args.edit_file, args.old_text, args.new_text))
+    if edit_options and (any(value is None for value in (args.edit_file, args.old_text, args.new_text))
+                         or args.workbook or args.sheet or args.cell_range or args.url
+                         or args.capability not in {"auto", "propose_edit"}):
+        parser.error("Use --edit-file, --find and --replace together, in a separate edit task")
+    if args.review_token and not args.approve_edit:
+        parser.error("--review-token requires --approve-edit")
+    if edit_action and (not args.project or args.chat or args.session or args.task is not None or edit_options
+                        or args.list_projects or args.list_sessions or args.list_capabilities or args.register_project):
+        parser.error("Edit review/approval actions require --project NAME in a separate command; chat proposals use chat commands")
     if (args.list_capabilities or args.list_projects or args.register_project or args.list_sessions) and (args.task is not None or args.chat or args.session):
         parser.error("Run project/session management separately from task or chat options")
     if args.register_project and not args.root:
@@ -44,7 +67,7 @@ def cli():
     if not args.register_project and (args.root or args.description):
         parser.error("--root and --description require --register-project NAME")
     chatting = args.chat or args.session is not None
-    if chatting and args.task is None and (args.workbook or args.sheet or args.cell_range or args.url or args.capability != "auto"):
+    if chatting and args.task is None and (args.workbook or args.sheet or args.cell_range or args.url or edit_options or args.capability != "auto"):
         parser.error("Use --task with one-turn workbook, URL or capability options when starting chat")
     if (args.workbook or args.sheet or args.cell_range) and args.capability not in {"auto", "inspect_spreadsheet"}:
         parser.error("Workbook options require --capability auto or inspect_spreadsheet")
@@ -73,7 +96,17 @@ def cli():
             print(f"{session['id']} | {session['title']} | {session['selection_mode']}"
                   + (f" | {session['project_name']}" if session["project_name"] else ""))
         return
-    task = args.task if args.task is not None else (None if chatting else input("What would you like Jarvis to do? "))
+    if edit_action:
+        project, error = resolve_project("", list_projects(), explicit=args.project)
+        if error:
+            parser.error(error)
+        from edit_actions import perform_edit_action
+        action, proposal_id = edit_action
+        result = perform_edit_action(action, proposal_id, project["id"], token=args.review_token)
+        save_run(project["id"], f"{action} edit {proposal_id}", result)
+        print_result(result)
+        return
+    task = args.task if args.task is not None else (None if chatting else "Propose an exact text replacement" if edit_options else input("What would you like Jarvis to do? "))
     # Resumed chat owns its saved mode; do not reroute it before loading the session.
     project, error = resolve_project("" if chatting else (task or ""), list_projects(), args.project, args.general)
     if error:
@@ -90,7 +123,8 @@ def cli():
     model = ChatOllama(model=args.model, temperature=0, num_ctx=4096, reasoning=False,
                        num_predict=700, client_kwargs={"timeout": 120})
     options = dict(capability=args.capability, workbook=args.workbook, sheet=args.sheet,
-                   cell_range=args.cell_range, urls=args.url)
+                   cell_range=args.cell_range, urls=args.url, edit_file=args.edit_file,
+                   old_text=args.old_text, new_text=args.new_text)
     if chatting:
         mode = "project" if args.project else "general" if args.general else "auto"
         try:
@@ -117,7 +151,8 @@ def cli():
                     project_read_roots=frozenset([project["root_path"]]) if args.allow_project_read else frozenset(),
                     web_read_urls=web_grants)
     result = run_task(task, model, project=project, policy=policy, capability=args.capability,
-                      workbook=args.workbook, sheet=args.sheet, cell_range=args.cell_range, urls=args.url)
+                      workbook=args.workbook, sheet=args.sheet, cell_range=args.cell_range, urls=args.url,
+                      edit_file=args.edit_file, old_text=args.old_text, new_text=args.new_text)
     save_run(project["id"] if project else None, task, result)
     print_result(result)
 

@@ -67,7 +67,8 @@ class ChatSession:
             raise ValueError(error)
         project_id = project["id"] if project else None
         history = session_history(self.session_id, project_id)
-        result = run_task(task, self.model, project=project, policy=policy, conversation=history, **options)
+        result = run_task(task, self.model, project=project, policy=policy, conversation=history,
+                          session_id=self.session_id, **options)
         save_session_turn(self.session_id, project_id, task, result)
         return result
 
@@ -87,6 +88,11 @@ HELP = """/project NAME           Select a project until you switch again
 /allow-read             Allow selected-project reads for the next task only
 /allow-web URL [URL...]  Allow exact URLs for the next task only
 /revoke                 Clear pending grants
+/review ID              Review a pending edit and get a fresh approval token
+/approve ID TOKEN       Apply exactly the reviewed edit
+/rollback ID            Propose a reverse diff; requires separate approval
+/reject ID              Reject a pending edit
+/edit-status ID         Check/reconcile an edit record
 /task [OPTIONS] -- REQUEST  Run one turn with --workbook/--sheet/--range/--url/--capability
 /status                 Show session, scope and pending grants
 /help                   Show commands
@@ -114,17 +120,40 @@ def command(session, text):
         parser.add_argument("--workbook")
         parser.add_argument("--sheet")
         parser.add_argument("--range", dest="cell_range")
-        parser.add_argument("--url", action="append", default=[])
+        parser.add_argument("--url", dest="urls", action="append", default=[])
+        parser.add_argument("--edit-file")
+        parser.add_argument("--find", dest="old_text")
+        parser.add_argument("--replace", dest="new_text")
         options = vars(parser.parse_args(args[:boundary]))
+        edit_options = any(options[key] is not None for key in ("edit_file", "old_text", "new_text"))
+        if edit_options and (any(options[key] is None for key in ("edit_file", "old_text", "new_text"))
+                             or options["workbook"] or options["sheet"] or options["cell_range"] or options["urls"]
+                             or options["capability"] not in {"auto", "propose_edit"}):
+            raise ValueError("Use --edit-file, --find and --replace together, in a separate edit task")
         workbook = options["workbook"] or options["sheet"] or options["cell_range"]
-        if workbook and (options["url"] or options["capability"] not in {"auto", "inspect_spreadsheet"}):
+        if workbook and (options["urls"] or options["capability"] not in {"auto", "inspect_spreadsheet"}):
             raise ValueError("Workbook options require spreadsheet inspection and a separate task from URLs")
-        if options["url"] and options["capability"] not in {"auto", "read_web", "general"}:
+        if options["urls"] and options["capability"] not in {"auto", "read_web", "general"}:
             raise ValueError("URL options require auto, read_web or general")
         request = " ".join(args[boundary + 1:])
         if not request.strip():
             raise ValueError("Supply a request after --")
         result = session.run_turn(request, **options)
+        output = []
+        print_result(result, output.append)
+        return True, "\n".join(output)
+    if name in {"/review", "/approve", "/rollback", "/reject", "/edit-status"}:
+        if len(args) != (2 if name == "/approve" else 1):
+            raise ValueError("Use /approve ID TOKEN or /review, /rollback, /reject, /edit-status ID")
+        selected = get_session(session.session_id)
+        if selected["selection_mode"] != "project":
+            raise ValueError("Select the proposal's project with /project NAME first")
+        session._clear_grants()
+        from edit_actions import perform_edit_action
+        action = "status" if name == "/edit-status" else name[1:]
+        result = perform_edit_action(action, args[0], selected["project_id"], session.session_id,
+                                     args[1] if name == "/approve" else None)
+        save_session_turn(session.session_id, selected["project_id"], f"{name} {args[0]}", result)
         output = []
         print_result(result, output.append)
         return True, "\n".join(output)

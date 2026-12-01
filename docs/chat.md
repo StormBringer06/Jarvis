@@ -86,6 +86,11 @@ before its request:
 Workbook/URL options do not carry into later turns. Grant commands are separate
 from `/task`. `/help` lists all commands.
 
+Reviewed text-file proposals also work in chat through `/task --edit-file ...
+--find ... --replace ... -- REQUEST`, followed by human `/review`, `/approve`,
+`/rollback`, `/reject` and `/edit-status` commands. See [editing usage](editing.md).
+Read grants never directly authorise file writes.
+
 ## Storage and limits
 
 `chat_sessions` stores identity and selection; `session_turns` links ordered turns
