@@ -15,7 +15,7 @@ def _dialog(callback, **options):
         root.withdraw()
         root.attributes("-topmost", True)
         root.update_idletasks()
-        return callback(root, **options)
+        return callback(parent=root, **options)
     finally:
         root.destroy()
 
