@@ -28,7 +28,7 @@ folder picker for its parent and creates a named child folder. The project is
 switched into the current conversation.
 
 **Add files** opens a multi-select file picker; **Add folder** attaches one folder.
-selected resources stay attached to the project across chats, can be removed
+Selected resources stay attached to the project across chats, can be removed
 from the sidebar, and never broaden to a shared parent directory. When used,
 each attached file/folder gets its own task-scoped read permission prompt.
 Attached resources are read-only context; reviewed edits and new workbooks are
@@ -111,6 +111,4 @@ execution cannot resume after restart. Existing model/capability limits remain.
 For development, use `web_app.py --no-browser --port PORT` and the existing CLI.
 Offline tests use temporary databases, scripted model replies and real HTTP
 requests to check grants, denials, expiry, cancellation, stale prompts, origin
-checks and actual reviewed file replacements. Visual browser verification could
-not finish in this session because Computer Use could not reliably identify
-Edge's current URL.
+checks and actual reviewed file replacements.

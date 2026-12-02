@@ -123,7 +123,7 @@ Older turns remain stored but are not automatically retrieved. Source/file tools
 still collect fresh evidence. Previously read content may remain in its project's
 transcript after a grant expires; expiry prevents new reads, not saved history.
 
-This increment provides conversational persistence, not semantic memory, a
-browser UI, multi-user accounts or mid-tool LangGraph checkpoint recovery. Use
-one interactive process per session. Execution checkpoints and curated knowledge
+This increment provides conversational persistence, not semantic memory,
+multi-user accounts or mid-tool LangGraph checkpoint recovery. Use one
+interactive process per session. Execution checkpoints and curated knowledge
 remain separate future work.
