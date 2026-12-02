@@ -106,12 +106,12 @@ class LocalModelTests(unittest.TestCase):
         self.assertFalse(response.tool_calls)
         self.assertEqual(response.response_metadata["done_reason"], "length")
 
-    def test_successful_no_argument_tool_is_not_offered_again(self):
+    def test_successful_tool_remains_available_for_refresh(self):
         self.reply()
         self.model.invoke([HumanMessage(content="Find files"), ToolMessage(content="test.xlsx", name="discover_fixture", tool_call_id="done")])
         schema = self.chat.bind.call_args.kwargs["format"]
         self.assertTrue(self.chat.bind.call_args.kwargs["reasoning"])
-        self.assertEqual(schema["properties"]["action"]["enum"], ["answer", "clarify", "unsupported"])
+        self.assertIn("discover_fixture", schema["properties"]["action"]["enum"])
 
     def test_evidence_uses_an_explicit_ledger_and_single_host_system_message(self):
         self.reply()
@@ -130,7 +130,7 @@ class LocalModelTests(unittest.TestCase):
         self.assertNotIn("reasoning_content", response.additional_kwargs)
         self.assertEqual(response.content, "")
 
-    def test_repeated_read_guard_resolves_every_call_id(self):
+    def test_host_denial_resolves_every_call_id(self):
         from capabilities import ToolRegistry, Effect
         registry = ToolRegistry()
         registry.register(discover_fixture, Effect.WORKSPACE_READ)

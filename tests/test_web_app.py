@@ -208,7 +208,8 @@ class WebAppTests(unittest.TestCase):
                         args={"relative_path": path.name}, id="notes")])
                 self.assertIn("14 March", messages[-1].content)
                 return AIMessage(content="", tool_calls=[dict(name="propose_new_text_file", args={
-                    "relative_path": "report.md", "content": "# Launch report\n\nOwner: Priya. Launch: 14 March.\n\nSource: meeting.txt\n"}, id="report")])
+                    "relative_path": "report.md", "content_basis": "source_based", "source_observations": ["notes"],
+                    "content": "# Launch report\n\nOwner: Priya. Launch: 14 March.\n\nSource: meeting.txt\n"}, id="report")])
             self.model.invoke.side_effect = decide
             job = self.start("Read the attached meeting notes and create report.md in this project")
             read = self.pending(job, "project_read")
@@ -242,7 +243,7 @@ class WebAppTests(unittest.TestCase):
     def test_declined_new_text_file_has_no_result_button(self):
         self.project()
         self.model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="propose_new_text_file",
-            args={"relative_path": "declined.txt", "content": "Do not save"}, id="decline")])]
+            args={"relative_path": "declined.txt", "content_basis": "user_supplied", "content": "Do not save"}, id="decline")])]
         job = self.start("Save declined.txt in this project")
         read = self.pending(job, "project_read")
         job.decide(read["id"], True)
@@ -256,11 +257,14 @@ class WebAppTests(unittest.TestCase):
         self.project()
         url = "https://www.example.com/launch"
         page = dict(final_url=url, title="Launch notice", retrieved_at="2026-12-02T12:00:00Z",
-                    lines=["The launch is scheduled for 14 March."], truncated=False, kind="web_page")
+                    lines=["The launch is scheduled for 14 March."], truncated=False, kind="web_page", ok=True)
         def prepare(messages):
+            if not any(getattr(message, "name", None) == "read_public_page" for message in messages):
+                return AIMessage(content="", tool_calls=[dict(name="read_public_page", args={"url": url}, id="page")])
             self.assertIn("14 March", messages[-1].content)
             return AIMessage(content="", tool_calls=[dict(name="propose_new_text_file", args={
-                "relative_path": "web-report.md", "content": f"# Launch\n\nLaunch: 14 March.\n\nSource: {url}\n"}, id="web-report")])
+                "relative_path": "web-report.md", "source_observations": ["page"], "content_basis": "source_based",
+                "content": f"# Launch\n\nLaunch: 14 March.\n\nSource: {url}\n"}, id="web-report")])
         self.model.invoke.side_effect = prepare
         with patch("web_tools.fetch_page", return_value=page) as fetch:
             job = self.start(f"Summarise {url} and save web-report.md in this project")

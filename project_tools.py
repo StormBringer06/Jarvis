@@ -5,6 +5,7 @@ from langchain_core.tools import tool
 from source_inspection import python_evidence
 from scoped_files import IGNORED_DIRS, resolve_read_path, resolve_unlinked_path
 from resource_inventory import render_resource_inventory
+from hashlib import sha256
 
 ALLOWED_EXTENSIONS = {
     ".py", ".js", ".jsx", ".ts", ".tsx",
@@ -126,7 +127,8 @@ def create_project_tools(project_root: str, *, tool_prefix: str = "", single_fil
             content, lines = python_evidence(text, query)
             relative = relative_name(path)
             artifact = dict(ok=True, path=relative, kind="python_structure", lines=lines,
-                            total_lines=len(text.splitlines()), complete=False)
+                            total_lines=len(text.splitlines()), complete=False,
+                            source_sha256=sha256(raw).hexdigest())
             return (f"{relative} - selected static facts from full-file parsing; "
                     "not full bodies or runtime verification:\n" + (content or "No function/graph facts found."), artifact)
         except (ValueError, OSError, UnicodeError, SyntaxError, RecursionError) as exc:
@@ -174,8 +176,9 @@ def create_project_tools(project_root: str, *, tool_prefix: str = "", single_fil
             last = start_line + len(output) - 1
             relative = relative_name(path)
             complete = not lines or (start_line == 1 and last == len(lines))
-            artifact = dict(ok=True, path=relative, start_line=start_line,
-                            end_line=last, total_lines=len(lines), complete=complete)
+            artifact = dict(ok=True, kind="text_range", path=relative, start_line=start_line,
+                            end_line=last, total_lines=len(lines), complete=complete,
+                            source_sha256=sha256(raw).hexdigest())
             header = (f"{relative}: lines {start_line}-{last} of {len(lines)} "
                       f"({'complete' if complete else 'partial; more lines available'})")
             return header + "\n" + "\n".join(output), artifact

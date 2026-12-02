@@ -31,9 +31,36 @@ through bounded semantic decisions:
 Each selection and each argument-generation call consumes one model-call
 allowance. No-input tools need no argument call. Tool dispatch consumes the
 existing tool-call allowance.
-Budgets are never reset between phases. Successful no-input discovery/status
-tools are not advertised again within the same task; repeated successful reads
-with identical arguments are stopped with the evidence already collected.
+Budgets are never reset between phases. Tools remain available after successful
+use, including repeated reads and discovery when refreshing information is useful.
+The agent decides when evidence is sufficient. Shared model/tool budgets bound
+loops; successful prior use is not a reason to deny an otherwise authorised call.
+
+The general loop does not force reads based on filenames, URL mentions or words
+such as `review`. Explicit CLI specialists remain deliberately fixed workflows.
+Permissions, supported formats, path restrictions, schema checks and human write
+approval remain deterministic host boundaries.
+
+Every certified read result receives a task-local observation ID, scope and time.
+Available source hashes and returned line/cell coverage accompany the result.
+The model also receives separate visibility metadata when a result is shortened
+to fit its context. A complete source read can therefore still be only partially
+visible to the model. Listings/search results retain their distinct evidence kinds;
+they are not promoted to full file/page reads. Snapshots do not certify current
+freshness, interpretation or factual accuracy.
+
+New-file proposals declare `content_basis` as supplied, generated, source-based or
+mixed. Source-based/mixed proposals require `source_observations`, using IDs from
+successful current-task tool results. Missing/invalid IDs produce feedback so the
+agent can correct the reference or gather information; they never silently become
+source evidence.
+Source references are optional for supplied/generated content. The content basis
+is a model declaration, not an independently checked judgement of user intent.
+The approval review displays declared snapshots or states that no tool-source
+references were declared.
+These records are fingerprinted with the proposed bytes. They establish provenance,
+not that every claim follows from its source. Earlier chat prose is not restored
+as a certified observation and never restores a permission grant.
 
 The adapter uses schema-constrained output and a 12,288-token context. Selection
 uses Qwen's private reasoning with a 2,048-token allowance. An unfinished
@@ -74,3 +101,25 @@ It uses temporary workbooks/databases, checks discovery, sample proposals,
 unsupported requests and ordinary chat, and never approves any write. The
 separate `evaluations.workbook_conversation` checks temporary workbook writes
 and rollback using simulated human approval.
+
+`python -m evaluations.flexible_agent` evaluates blank templates, supplied text,
+attached-source reports, missing data and ordinary chat in temporary projects,
+without approving writes. Repeat `--model <installed Ollama model>` to compare local
+models and `--case template`, `supplied`, `sourced`, `missing` or `chat` to select
+cases. It reports outcomes, calls and elapsed time. Its bounded checks are not a
+general factual-correctness benchmark; inspect failures before adding procedural
+rules. No model is downloaded and no paid API is used by this evaluation.
+
+Initial live checks on 2 December 2026 with Qwen3 4B passed supplied-text creation
+without unnecessary reads. A sourced-report case instead proposed a document
+stating that facts were unavailable without using the available reader; a template
+case exhausted its generation allowance. These are model failures, despite passing
+host regression tests. Source declarations can themselves be mistaken. The proposal
+tool description now explicitly states that it stores supplied content and cannot
+retrieve sources. A repeat sourced-report check still failed: the model declared
+the report as generated content and proposed placeholders without reading the
+notes. The declaration contract cannot independently detect that semantic error.
+Evaluate model/tool-description changes against these cases;
+do not restore a filename gate to turn a failing evaluation green. Local inference
+on this machine took several minutes per case. No alternative model was installed
+or downloaded for comparison.

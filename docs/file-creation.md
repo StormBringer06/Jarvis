@@ -16,11 +16,20 @@ Search results do not authorise opening result pages. The model should read the
 requested evidence before drafting a sourced report and preserve source names,
 dates and numbers. It can still make mistakes: byte verification does not
 certify factual accuracy. Review the actual proposed content.
-When the request names a registered attached file, a successful content read
-of that scope is a host-enforced prerequisite for new text-file proposals.
-Tool availability is refreshed after reads; filename listings and metadata alone
-do not satisfy the prerequisite. Other requests still rely on appropriate tool
-selection and the user's review, rather than automatic factual certification.
+Mentioning an attachment does not force a read or hide creation tools. The agent
+chooses the information needed for the task, including relevant partial reads,
+evidence already available in the task, supplied text and generated templates.
+Read results include observation IDs, source versions where available and coverage;
+separate visibility metadata identifies shortened model excerpts.
+
+Proposals declare their `content_basis`: supplied, generated, source-based or
+mixed. Source-based/mixed content requires `source_observations` with successful
+current-task IDs. Missing/unknown IDs return feedback rather than creating a proposal. The host review
+displays the declared snapshots, or explicitly states that no tool-source
+references were declared. Stored declarations are protected by the proposal's
+fingerprint. They do not prove factual support, complete coverage or current
+source freshness. Supplied/generated content needs no source reference. The
+declared basis is a model judgement and can itself be mistaken; review the content.
 
 ## Creation profile
 

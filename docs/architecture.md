@@ -54,9 +54,18 @@ New text, Markdown and CSV files reuse the no-overwrite creation lifecycle.
 binds launch actions to the current conversation and checks approved bytes.
 Host progress callbacks report coordinator, tool and approval stages without
 exposing private model reasoning or resetting budgets.
-The registry supports trusted evidence prerequisites as well as permission
-checks. Named attached inputs must be read before a new text-file proposal is
-advertised or dispatched, and the tool catalogue refreshes as evidence arrives.
+`evidence.py` supplies task-local source observations: scope, observation time,
+available source hashes, returned line/cell coverage and separate model-context
+truncation. These describe snapshots, not factual support or current freshness.
+Tool availability follows permissions and scope, not filename mentions or previous
+reads. The agent chooses whether to reuse evidence, inspect a section or refresh
+a source. Repeated reads remain available within the shared budgets.
+New text proposals declare their content basis; source-based/mixed proposals
+require current-task observation IDs. Missing/unknown references
+return recoverable tool feedback; valid references are stored in the immutable
+proposal and displayed during approval. Empty declarations are allowed for
+supplied or generated content and are explicitly labelled as having no declared
+tool-source references. Neither the model's basis declaration nor approval certifies correctness.
 `mcp_adapter.py` owns the reviewed local Git MCP profile; `mcp_config.json`
 selects its read-only tools and limits without accepting arbitrary commands.
 `source_workflow.py` retains the earlier prototype and reusable source explanation
@@ -96,6 +105,9 @@ The general agent receives bounded selected-project metadata and summary as
 untrusted reference; past run outputs are not automatically injected as facts.
 Chat additionally supplies two short previous turns from the same session and
 project scope, labelled as potentially mistaken conversational reference.
+Structured source observations are not restored from those excerpts. Reusing a
+snapshot within a task does not grant access; new tool calls still pass policy.
+No persistent source cache or automatic claim-entailment checker is introduced.
 
 ## Permissions
 

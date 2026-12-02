@@ -25,8 +25,11 @@ JavaScript rendering, authenticated browsing and form submissions are unsupporte
 .\.venv\Scripts\python.exe main.py --general --allow-web --task "Summarise https://www.python.org/"
 ```
 
-Without `--allow-web`, a page-reading or search task stops before DNS, network or
-model calls. Project read permission grants no web access. For page reads,
+Without `--allow-web`, deterministic page-reading/search specialists stop before
+DNS, network or model calls. The general agent may call the model to choose its
+next step, but cannot dispatch an unapproved network request. In the web app,
+requestable tools pause for a host permission decision. Project read permission
+grants no web access. For page reads,
 `--allow-web` authorises only the exact URLs explicitly supplied with `--url` or
 in the task. For search, it authorises only the exact query recognised from that
 task. A search-only task needs no `--url`; an unrelated task cannot use the grant.
@@ -37,9 +40,9 @@ In the terminal chat, use `/allow-web --search QUERY` before the next task to
 grant one exact query. The local chat app asks separately for the exact query
 before making the search request.
 
-The general agent deterministically fetches explicit source URLs before a requested
-page summary, even if the model never requests a tool. It appends a trusted list of
-actually retrieved URLs. This confirms source retrieval, not that every generated
+The general agent chooses whether and when to fetch a page from the task's
+information needs; mentioning a URL does not force a fetch. It appends a trusted
+list of actually retrieved URLs when reads occur. This confirms source retrieval, not that every generated
 claim follows from that source. Summaries remain `unverified`.
 Model prompts may receive further shortened excerpts to fit local context limits;
 summaries disclose this and are marked partial when source text is shortened.

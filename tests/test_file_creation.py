@@ -132,7 +132,7 @@ class FileCreationTests(unittest.TestCase):
                 open_result(proposal, "file", memory.get_session(self.session_id))
             start.assert_not_called()
 
-    def test_named_attachment_is_a_host_enforced_creation_prerequisite(self):
+    def test_named_attachment_does_not_prescribe_a_read_sequence(self):
         notes = self.root / "meeting.txt"
         notes.write_text("Owner: Priya")
         resource = memory.add_project_resources(self.project_id, [notes])[0]
@@ -145,18 +145,19 @@ class FileCreationTests(unittest.TestCase):
         read = AIMessage(content="", tool_calls=[dict(name=f"attached_{resource['id']}_read_project_file",
             args={"relative_path": "meeting.txt"}, id="read")])
         create = AIMessage(content="", tool_calls=[dict(name="propose_new_text_file",
-            args={"relative_path": "report.md", "content": "Owner: Priya"}, id="create")])
+            args={"relative_path": "report.md", "content_basis": "generated", "content": "# Notes template"}, id="create")])
         policy = Policy(project_read_roots=frozenset([str(self.folder), str(notes)]))
         model.invoke.side_effect = [read, create]
         result = run_task("Read meeting.txt and create report.md in this project", model,
             project=memory.get_project(self.project_id), policy=policy, capability="general", session_id=self.session_id)
-        self.assertNotIn("propose_new_text_file", catalogues[0])
+        self.assertIn("propose_new_text_file", catalogues[0])
         self.assertIn("propose_new_text_file", catalogues[1])
         self.assertEqual(result.status, "needs_approval")
         model.invoke.side_effect = [create]
-        blocked = run_task("Read meeting.txt and create another report in this project", model,
+        template_result = run_task("Create a blank template mentioning meeting.txt", model,
             project=memory.get_project(self.project_id), policy=policy, capability="general", session_id=self.session_id)
-        self.assertEqual(blocked.receipts[0].status, "denied")
+        self.assertEqual(template_result.status, "needs_approval")
+        self.assertEqual(template_result.receipts[0].status, "succeeded")
         self.assertFalse((self.folder / "report.md").exists())
 
 

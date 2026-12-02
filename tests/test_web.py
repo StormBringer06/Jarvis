@@ -345,31 +345,35 @@ class WebTests(unittest.TestCase):
         self.assertEqual(choose_capability("Search the web for cats and summarise the results"), "general")
         self.assertEqual(run_task("Retrieve this page", Mock(), urls=[self.url]).capability, "read_web")
 
-    def test_summary_collects_evidence_even_if_model_never_requests_tools(self):
+    def test_summary_uses_model_selected_page_evidence(self):
         model = Mock()
         model.bind_tools.return_value = model
-        model.invoke.return_value = AIMessage(content="The page says welcome.")
+        model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="read_public_page",
+            args={"url": self.url}, id="page")]), AIMessage(content="The page says welcome.")]
         with patch("web_tools._resolve", return_value=(socket.AF_INET, "8.8.8.8")), self.mocked_page():
             result = run_task("Summarise https://example.com/", model,
                               policy=Policy(web_read_urls=frozenset([self.url])))
         self.assertEqual(result.tool_calls, 1)
-        self.assertEqual(result.model_calls, 1)
+        self.assertEqual(result.model_calls, 2)
         self.assertIn("Sources actually retrieved:\nhttps://example.com/", result.text)
         self.assertEqual(result.verification, "unverified")
         self.assertIn("L1:", str(model.invoke.call_args))
 
-    def test_summary_without_permission_does_not_call_model_or_dns(self):
+    def test_model_cannot_read_page_without_permission(self):
         model = Mock()
+        model.bind_tools.return_value = model
+        model.invoke.return_value = AIMessage(content="", tool_calls=[dict(name="read_public_page",
+            args={"url": self.url}, id="page")])
         with patch("web_tools._resolve") as dns:
             result = run_task("Summarise https://example.com/", model)
-        self.assertEqual(result.status, "needs_permission")
-        model.invoke.assert_not_called()
+        self.assertEqual(result.receipts[0].status, "denied")
         dns.assert_not_called()
 
     def test_summary_discloses_model_context_excerpt_truncation(self):
         model = Mock()
         model.bind_tools.return_value = model
-        model.invoke.return_value = AIMessage(content="Summary from an excerpt.")
+        model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="read_public_page",
+            args={"url": self.url}, id="page")]), AIMessage(content="Summary from an excerpt.")]
         with patch("web_tools._resolve", return_value=(socket.AF_INET, "8.8.8.8")), \
              self.mocked_page(Response("Text " * 900, content_type="text/plain")):
             result = run_task("Summarise https://example.com/", model,
@@ -377,3 +381,14 @@ class WebTests(unittest.TestCase):
         self.assertFalse(result.receipts[0].artifact["truncated"])
         self.assertEqual(result.status, "partial")
         self.assertIn("shortened page excerpts", result.text)
+
+    def test_mentioning_url_does_not_force_a_page_read(self):
+        model = Mock()
+        model.bind_tools.return_value = model
+        model.invoke.return_value = AIMessage(content="Here is a review checklist.")
+        with patch("web_tools.fetch_page") as fetch:
+            result = run_task("Write a checklist to review https://example.com/ later", model,
+                              policy=Policy(web_read_urls=frozenset([self.url])))
+        self.assertEqual(result.tool_calls, 0)
+        self.assertEqual(result.verification, "unverified")
+        fetch.assert_not_called()

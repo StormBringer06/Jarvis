@@ -4,6 +4,7 @@ Tool metadata is supplied by application code, never by a model or MCP annotatio
 This is a host policy boundary, not an operating-system sandbox.
 """
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -111,7 +112,6 @@ class RegisteredTool:
     tool: Any
     effect: Effect
     root: str | None = None
-    ready: Any = None
 
 
 @dataclass
@@ -135,27 +135,28 @@ class ToolRegistry:
         self._tools: dict[str, RegisteredTool] = {}
         self.history: list[Receipt] = []
 
-    def register(self, tool, effect: Effect, root: str | None = None, *, ready=None):
+    def register(self, tool, effect: Effect, root: str | None = None):
         if tool.name in self._tools:
             raise ValueError(f"Duplicate tool: {tool.name}")
         if not isinstance(effect, Effect):
             raise ValueError("A trusted effect classification is required")
         if effect in {Effect.PROJECT_READ, Effect.MCP_GIT_READ} and not root:
             raise ValueError("Project tools require a root")
-        self._tools[tool.name] = RegisteredTool(tool, effect, root, ready)
+        self._tools[tool.name] = RegisteredTool(tool, effect, root)
 
     def available(self, policy: Policy):
-        return [entry.tool for entry in self._tools.values() if policy.available(entry.effect, entry.root)
-                and (entry.ready is None or entry.ready())]
+        return [entry.tool for entry in self._tools.values() if policy.available(entry.effect, entry.root)]
 
-    def has_content_reads(self, roots):
-        read_roots = {entry.root for receipt in self.history
-                      if receipt.status == "succeeded"
-                      and (receipt.name.endswith("read_project_file") or receipt.name.endswith("read_workbook_range")
-                           or receipt.name.endswith("inspect_python_file"))
-                      and (entry := self._tools.get(receipt.name)) is not None
-                      and entry.effect == Effect.PROJECT_READ}
-        return all(root in read_roots for root in roots)
+    def source_observations(self, identifiers):
+        """Resolve declared references in this task; never infer factual support."""
+        from evidence import observation
+        if len(identifiers) > 20 or len(set(identifiers)) != len(identifiers):
+            raise ValueError("Use at most 20 distinct observation IDs")
+        records = {r.call_id: observation(r) for r in self.history
+                   if r.status == "succeeded" and r.artifact.get("observation")}
+        if any(identifier not in records for identifier in identifiers):
+            raise ValueError("Unknown source observation; use IDs from successful current-task evidence")
+        return [records[identifier] for identifier in identifiers]
 
     def call_batch(self, calls: list[dict], policy: Policy, budget: Budget) -> list[Receipt]:
         # Resolve every requested ID, including rejected batches; never partially execute one.
@@ -167,7 +168,6 @@ class ToolRegistry:
             effect = entry.effect.value if entry else "unknown"
             error = ("Tool budget exceeded" if over_budget else
                      "Unknown tool" if entry is None else
-                     "Read the referenced attached sources before preparing this file" if entry.ready is not None and not entry.ready() else
                      "Permission denied" if not policy.authorise(entry.effect,
                           call.get("args", {}).get("parent_path") if entry.effect == Effect.PROJECT_CREATE else entry.root,
                           url=call.get("args", {}).get("url") if entry.effect == Effect.NETWORK else None,
@@ -179,6 +179,8 @@ class ToolRegistry:
             if error:
                 policy.report_progress("blocked", "An operation was blocked by access or task limits")
                 results.append(Receipt(call["id"], name, effect, "denied", error))
+                results[-1].arguments = dict(call.get("args", {}))
+                self.history.append(results[-1])
                 continue
             budget.tools += 1
             stage = ("preparing" if name.startswith(("propose_", "request_new_")) else
@@ -195,6 +197,11 @@ class ToolRegistry:
                 # Built-in adapters supply an explicit receipt; legacy text tools have no
                 # success certificate and cannot be used for deterministic verification.
                 failed = output.status == "error" or artifact.get("ok") is False
+                if not failed and artifact.get("ok") and entry.effect in {
+                        Effect.PROJECT_READ, Effect.WORKSPACE_READ, Effect.NETWORK,
+                        Effect.WEB_SEARCH, Effect.MCP_GIT_READ} and artifact.get("kind") != "edit_proposal":
+                    artifact = {**artifact, "observation": dict(id=call["id"], scope=entry.root, effect=effect,
+                        observed_at=datetime.now(timezone.utc).isoformat())}
                 results.append(Receipt(call["id"], name, effect,
                     "failed" if failed else "succeeded", content, artifact))
             except Exception as exc:
@@ -202,9 +209,8 @@ class ToolRegistry:
                                        f"{type(exc).__name__}: {exc}"))
             policy.report_progress("tool_complete" if results[-1].status == "succeeded" else "tool_failed",
                                    "Operation finished" if results[-1].status == "succeeded" else "Operation could not finish")
-        for receipt, call in zip(results, calls):
-            receipt.arguments = dict(call.get("args", {}))
-        self.history.extend(results)
+            results[-1].arguments = dict(call.get("args", {}))
+            self.history.append(results[-1])
         return results
 
     def call(self, name, args, policy, budget):

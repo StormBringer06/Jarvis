@@ -1,9 +1,10 @@
 """The model can propose exact edits; it cannot approve or apply them."""
 from langchain_core.tools import tool
+from typing import Literal
 from editing import propose_edit, propose_file_creation
 
 
-def create_edit_tools(project_id, session_id=None):
+def create_edit_tools(project_id, session_id=None, *, evidence_resolver=None):
     @tool(response_format="content_and_artifact")
     def propose_text_edit(relative_path: str, old_text: str, new_text: str) -> tuple:
         """Prepare one exact text replacement matching once in an existing UTF-8 project file.
@@ -18,22 +19,44 @@ def create_edit_tools(project_id, session_id=None):
         except Exception as exc:
             return f"Edit proposal failed: {type(exc).__name__}: {exc}", {"ok": False}
     @tool(response_format="content_and_artifact")
-    def propose_new_text_file(relative_path: str, content: str) -> tuple:
+    def propose_new_text_file(relative_path: str, content: str,
+                              content_basis: Literal["user_supplied", "generated", "source_based", "mixed"],
+                              source_observations: list[str] | None = None) -> tuple:
         """Propose a NEW .txt, .md or .csv file in the current project's main folder.
+
+        Stores supplied content only: never opens, reads or summarises sources.
+        If required facts are missing, use suitable information-gathering tools.
+        Declare content_basis honestly. Source-based/mixed content requires
+        source_observations from actual successful tool results. Supplied text
+        and generated examples/templates need no source observations.
 
         Supply its complete UTF-8 content, not a description or placeholder. Use
         this for reports, notes, Markdown documents and CSV exports. Existing
         targets are never overwritten. Parent folders must already exist. CSV
         requires consistent columns and literal data, not spreadsheet formulas.
-        Nothing is saved until the user approves the complete review. Cite only
-        sources actually read when producing a report from files or web pages.
+        Nothing is saved until the user approves the complete review. Declare
+        content_basis as user_supplied, generated, source_based or mixed.
+        Source-based or mixed content requires source_observations with actual
+        observation IDs. Leave empty for user-supplied text or generated content. No read sequence
+        is required. Source references identify snapshots, not verified claims.
         Copy source names, dates and numeric facts exactly; do not invent number
         separators. Supply the actual document, without surrounding chat fences.
         """
         try:
-            proposal_id = propose_file_creation(project_id, relative_path, content, session_id)
+            identifiers = source_observations or []
+            if content_basis in {"source_based", "mixed"} and not identifiers:
+                raise ValueError("Source-based content needs source observation IDs. Available evidence is insufficient; "
+                                 "obtain the missing information with suitable tools, then retry")
+            if identifiers and evidence_resolver is None:
+                raise ValueError("No current-task source observations are available")
+            sources = evidence_resolver(identifiers) if evidence_resolver else []
+            proposal_id = propose_file_creation(project_id, relative_path, content, session_id,
+                                                source_observations=sources, content_basis=content_basis)
             return "New file proposed. No file was created; host approval is required.", {
-                "ok": True, "kind": "edit_proposal", "proposal_id": proposal_id, "operation": "create"}
+                "ok": True, "kind": "edit_proposal", "proposal_id": proposal_id, "operation": "create",
+                "source_observations": sources,
+                "evidence_note": "Declared snapshots only; factual support has not been verified" if sources
+                                 else "No tool-source references declared; factual support has not been verified"}
         except Exception as exc:
             return f"File proposal failed: {type(exc).__name__}: {exc}", {"ok": False}
     propose_new_text_file.metadata = {"requires_composition": True}

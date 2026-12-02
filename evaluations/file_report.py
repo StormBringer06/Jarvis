@@ -1,5 +1,6 @@
 """Live local-model report creation from attached notes, using temporary data only."""
 import json
+from hashlib import sha256
 from pathlib import Path
 import re
 import tempfile
@@ -26,7 +27,7 @@ def main():
                              "The agreed budget is GBP 1250. No other dates were agreed.", encoding="utf-8")
             original = notes.read_bytes()
             project_id = memory.register_project("Fixture", "Report evaluation", folder)
-            resource = memory.add_project_resources(project_id, [notes])[0]
+            memory.add_project_resources(project_id, [notes])
             session_id = memory.create_session("Report evaluation", "project", project_id)
             policy = Policy(project_read_roots=frozenset([str(folder), str(notes)]))
             result = run_task("Read the attached meeting.txt, then create report.md in this project. "
@@ -36,7 +37,9 @@ def main():
             print(json.dumps(dict(status=result.status, tools=[r.name for r in result.receipts],
                                   model_calls=result.model_calls, detail=result.text[:800] if result.status != "needs_approval" else None)), flush=True)
             assert result.status == "needs_approval", "No complete file proposal was prepared"
-            assert any(r.name == f"attached_{resource['id']}_read_project_file" and r.status == "succeeded" for r in result.receipts)
+            assert any(r.status == "succeeded" and r.artifact.get("observation")
+                       and r.artifact.get("source_sha256") == sha256(original).hexdigest()
+                       for r in result.receipts), "No observation of the actual source version was returned"
             proposal = next(r.artifact["proposal_id"] for r in result.receipts if r.artifact.get("kind") == "edit_proposal")
             assert not (folder / "report.md").exists()
             review = review_edit(proposal, project_id, session_id)

@@ -1,6 +1,7 @@
 
 import ast
 import operator
+from hashlib import sha256
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -100,7 +101,8 @@ def read_file(filename: str) -> tuple:
             return "Error: binary content", {"ok": False}
         truncated = len(text) > 4000
         return text[:4000] + ("\n[File excerpt truncated]" if truncated else ""), {
-            "ok": True, "kind": "workspace_read", "path": filename, "complete": not truncated}
+            "ok": True, "kind": "workspace_read", "path": filename, "complete": not truncated,
+            "source_sha256": sha256(raw).hexdigest()}
 
     except (OSError, UnicodeError) as error:
         return f"File error: {error}", {"ok": False}

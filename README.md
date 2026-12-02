@@ -28,6 +28,9 @@ Normal chat uses semantic tool selection: the model chooses from the available
 tools rather than requiring particular spreadsheet request wording. The host
 controls access, budgets and writes. A successful tool call is evidence of what
 ran, not a guarantee that the model's interpretation is correct.
+Source observations record snapshots and coverage so the model can choose what
+information it needs. Filename mentions do not impose a read sequence. New-file
+reviews show declared source observations without certifying factual accuracy.
 
 ## Architecture
 
@@ -50,6 +53,8 @@ flowchart TB
 
     Readers <--> Files[Selected project files]
     Readers --> External[Approved public HTTPS pages and local Git MCP]
+    Readers --> Evidence[Source observations and visible coverage]
+    Evidence --> Adapter
     Proposals -->|Store proposed bytes; no file write| Database[(Private SQLite store)]
     Proposals --> Review[Host-generated complete change review]
     Review <-->|Separate write approval| Host
@@ -74,6 +79,7 @@ approval and rollback operations over the same edit lifecycle.
 | `coordinator.py` | LangGraph execution, specialist workflows and the general agent loop. |
 | `local_model.py` | Constrained action selection, typed argument generation and bounded generation fallback. |
 | `capabilities.py` | Tool registration, trusted effects, permission policy, task budgets and receipts. |
+| `evidence.py` | Task-local source provenance, returned coverage and model-visible truncation. |
 | `file_discovery.py`, `spreadsheet_tools.py` | Scoped filename discovery and read-only workbook inspection. |
 | `workbook_changes.py` | Bounded custom workbook plans and OOXML changes. |
 | `editing.py`, `edit_actions.py` | Stored proposals, complete reviews, approval tokens, backups, verified writes and rollback. |

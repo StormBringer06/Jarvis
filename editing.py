@@ -49,6 +49,8 @@ def _initialise():
             event TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL)""")
         if "plan_json" not in {row[1] for row in conn.execute("PRAGMA table_info(edit_proposals)")}:
             conn.execute("ALTER TABLE edit_proposals ADD COLUMN plan_json TEXT")
+        if "evidence_json" not in {row[1] for row in conn.execute("PRAGMA table_info(edit_proposals)")}:
+            conn.execute("ALTER TABLE edit_proposals ADD COLUMN evidence_json TEXT")
 
 
 def _event(conn, proposal_id, event, detail=""):
@@ -136,6 +138,8 @@ def _fingerprint(row):
     fields.update(before=sha256(row["before_data"]).hexdigest(), after=sha256(row["after_data"]).hexdigest())
     if row.get("plan_json") is not None:
         fields["plan_json"] = row["plan_json"]
+    if row.get("evidence_json") is not None:
+        fields["evidence_json"] = row["evidence_json"]
     return sha256(json.dumps(fields, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
 
 
@@ -160,7 +164,8 @@ def _diff(row):
     return heading + "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines)
 
 
-def _store(project_id, session_id, relative_path, before, after, metadata, operation="edit", parent_id=None, workbook_plan=None):
+def _store(project_id, session_id, relative_path, before, after, metadata, operation="edit", parent_id=None, workbook_plan=None,
+           source_observations=None, content_basis=None):
     _initialise()
     root = _project(project_id)
     path = resolve_read_path(root, relative_path)
@@ -176,7 +181,9 @@ def _store(project_id, session_id, relative_path, before, after, metadata, opera
                                  else [metadata.st_dev, metadata.st_ino]),
         checks_json=json.dumps(_checks(path, after, syntax=operation != "rollback")), created_at=now.isoformat(),
         expires_at=(now + timedelta(hours=24)).isoformat(),
-        plan_json=json.dumps(workbook_plan, sort_keys=True, ensure_ascii=True) if workbook_plan is not None else None)
+        plan_json=json.dumps(workbook_plan, sort_keys=True, ensure_ascii=True) if workbook_plan is not None else None,
+        evidence_json=json.dumps(dict(content_basis=content_basis or "unspecified", observations=source_observations),
+                                 sort_keys=True, ensure_ascii=True) if source_observations is not None else None)
     if before == after and operation != "create":
         raise ValueError("The proposed change would leave the file unchanged")
     if len(_diff(row)) > MAX_DIFF:
@@ -207,7 +214,7 @@ def propose_edit(project_id, relative_path, old_text, new_text, session_id=None)
     return _store(project_id, session_id, relative_path, before, after, metadata)
 
 
-def propose_file_creation(project_id, relative_path, content, session_id=None):
+def propose_file_creation(project_id, relative_path, content, session_id=None, *, source_observations=None, content_basis=None):
     """Prepare a complete new text artefact without creating or overwriting a file."""
     if not relative_path.isprintable():
         raise ValueError("Use a printable relative filename")
@@ -216,7 +223,8 @@ def propose_file_creation(project_id, relative_path, content, session_id=None):
     if path.suffix.casefold() not in CREATABLE_TEXT_EXTENSIONS:
         raise ValueError("New text files must use .txt, .md or .csv")
     after = content.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
-    return _store(project_id, session_id, relative_path, b"", after, None, operation="create")
+    return _store(project_id, session_id, relative_path, b"", after, None, operation="create",
+                  source_observations=source_observations, content_basis=content_basis)
 
 
 def _load(proposal_id, project_id, session_id, conn):
@@ -271,11 +279,20 @@ def review_edit(proposal_id, project_id, session_id=None):
     newline = "CRLF" if b"\r\n" in format_data else "CR" if b"\r" in format_data else "LF"
     format_note = ("Format: XLSX (OOXML); review all cell, table and calculation changes below.\n" if Path(row["relative_path"]).suffix.casefold() == ".xlsx" else
                    f"Encoding: UTF-8{' with BOM' if format_data.startswith(bytes.fromhex('efbbbf')) else ''}; {'new' if row['operation'] == 'create' else 'original'} line endings: {newline}\n")
+    evidence_note = ""
+    if row.get("evidence_json") is not None:
+        from evidence import render_source_review
+        evidence = json.loads(row["evidence_json"])
+        evidence_note = f"Declared content basis: {evidence['content_basis'].replace('_', ' ')} (model declaration, not independently verified)\n"
+        evidence_note += ("Declared source observations (snapshots, not verified factual support):\n"
+                         + _display(render_source_review(evidence["observations"])) + "\n"
+                         if evidence["observations"] else
+                         "No tool-source references declared. Factual support has not been verified.\n")
     return (f"Proposal: {proposal_id}\nOperation: {row['operation']}\nTarget: {_display(row['root'])} / {row['relative_path']}\n"
             + format_note +
             f"Before SHA-256: {sha256(row['before_data']).hexdigest()}\nAfter SHA-256: {sha256(row['after_data']).hexdigest()}\n"
             f"Checks: {', '.join(json.loads(row['checks_json']))}\nExpires: {row['expires_at']}\n\n"
-            + _diff(row) + f"\nApproval token: {token}\nNo file has been changed. "
+            + evidence_note + _diff(row) + f"\nApproval token: {token}\nNo file has been changed. "
             "Approval authorises only this exact diff. No runtime tests have been executed.")
 
 
