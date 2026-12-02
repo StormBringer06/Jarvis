@@ -1,8 +1,8 @@
 # Reviewed workbook changes
 
 Normal chat can propose custom tables, cell values, formulas and basic formatting
-in an existing `.xlsx` file. Select its project and describe the desired change;
-no particular wording is required. For example:
+in an existing `.xlsx` file, or prepare a new workbook inside a project. No
+particular wording is required. For example:
 
 ```text
 In book.xlsx on Data, put Product, Quantity and Price in A1:C1,
@@ -19,6 +19,12 @@ demonstration-table tool also remains available in normal chat; the model can
 choose it for a basic example, without wording-based routing. The explicit CLI
 `propose_spreadsheet_table` workflow retains the same demonstration.
 
+For a substantial new workbook request, the web app can ask permission to create
+a project, then opens a native parent-folder picker and creates a named child
+folder. The model can propose a new `.xlsx` in that project's main folder. It
+starts from a clean workbook with the requested first worksheet; it cannot
+overwrite an existing target. See [web app usage](web-app.md).
+
 Project reads require permission. The host then presents a separate write
 pop-up containing every proposed cell change, before/after values and formats,
 table or worksheet additions, widths and calculation-cache changes. Review the
@@ -26,9 +32,11 @@ whole proposal: the local model can misunderstand a request. It cannot approve
 or save its own changes. Rejection leaves the file untouched.
 
 Approval is bound to the exact stored bytes, project, session, file identity and
-original content hash. Files changed since the review are refused. Original-byte
-backups, verified replacement and separately reviewed rollback use the existing
-edit lifecycle. CLI rollback restores the exact original bytes; the temporary
+original content hash. Existing files changed since the review are refused;
+new workbook creation rechecks that the destination remains absent and refuses
+to overwrite a file created after review. Original-byte backups, verified
+replacement and separately reviewed rollback use the existing edit lifecycle.
+CLI rollback restores the exact original bytes; the temporary
 web UI does not yet have a rollback button. Close Excel if it locks the file.
 
 ## Supported plan
@@ -58,7 +66,8 @@ The changed parts and calculation settings appear in the review.
 
 The initial general editing profile is intentionally bounded:
 
-- Existing transitional XLSX, at most 2 MiB compressed, 8 MiB expanded and
+- Existing transitional XLSX, or a new clean workbook, at most 2 MiB compressed,
+  8 MiB expanded and
   2,000 package parts; at most 50 worksheets and 100,000 indexed source cells.
 - At most 200 affected cells per proposal, matrices/ranges of at most 50 rows
   and 20 columns, within the first 10,000 rows. Strings are at most 1,000

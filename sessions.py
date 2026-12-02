@@ -5,8 +5,9 @@ import argparse
 from capabilities import Policy
 from coordinator import run_task, CAPABILITIES
 from memory import (create_session, get_session, get_project, list_projects, register_project,
-                    select_session_project, save_session_turn, session_history)
-from project_selection import resolve_project
+                    select_session_project, save_session_turn, session_history,
+                    list_project_resources, last_session_project_id, recent_project_id)
+from project_selection import resolve_project, resolve_chat_project
 from web_tools import normalise_url, normalise_search_query
 
 
@@ -37,12 +38,15 @@ class ChatSession:
 
     def allow_read(self):
         session = get_session(self.session_id)
-        if session["selection_mode"] != "project":
-            raise ValueError("Select a project with /project NAME before granting a read")
-        project = get_project(session["project_id"])
+        project_id = (session["project_id"] if session["selection_mode"] == "project" else
+                      last_session_project_id(self.session_id)
+                      if session["selection_mode"] == "auto" else None)
+        project = get_project(project_id) if project_id else None
         if project is None:
-            raise ValueError("Selected project no longer exists")
-        self._read_roots = frozenset([project["root_path"]])
+            raise ValueError("Choose or use a project before granting a read")
+        self._read_roots = frozenset(
+            [project["root_path"]] + [item["path"] for item in list_project_resources(project["id"])]
+        )
         return project
 
     def allow_web(self, urls=(), search_queries=()):
@@ -72,20 +76,30 @@ class ChatSession:
         explicit = get_project(session["project_id"]) if session["selection_mode"] == "project" else None
         if session["selection_mode"] == "project" and explicit is None:
             raise ValueError("Selected project no longer exists; choose /general or another project")
-        if explicit:
-            named, conflict = resolve_project(task, list_projects())
-            if conflict or (named and named["id"] != explicit["id"]):
-                raise ValueError(f"This chat is pinned to {explicit['name']}. Use /project NAME or /auto before requesting another project.")
-        project, error = resolve_project(task, list_projects(), explicit=explicit["name"] if explicit else None,
-                                         general=session["selection_mode"] == "general")
+        projects = list_projects()
+        project, error = resolve_chat_project(task, projects, session["selection_mode"], explicit,
+            last_session_project_id(self.session_id) or recent_project_id())
         if error:
             raise ValueError(error)
+        if project is not None:
+            project["resources"] = list_project_resources(project["id"])
         if permission_gate is not None:
             permission_gate.bind(project)
         project_id = project["id"] if project else None
         history = session_history(self.session_id, project_id)
         result = run_task(task, self.model, project=project, policy=policy, conversation=history,
                           session_id=self.session_id, **options)
+        gated_project_id = (permission_gate.project_id
+                            if permission_gate is not None and permission_gate.project_id is not None
+                            else None)
+        if gated_project_id is not None:
+            project_id = gated_project_id
+        created_project_id = gated_project_id if gated_project_id != (
+            project["id"] if project else None) else None
+        if project_id is not None and session["selection_mode"] == "project" and project_id != session["project_id"]:
+            select_session_project(self.session_id, "project", project_id)
+        elif created_project_id is not None and session["selection_mode"] == "general":
+            select_session_project(self.session_id, "auto")
         save_session_turn(self.session_id, project_id, task, result)
         return result
 

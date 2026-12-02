@@ -218,9 +218,9 @@ class SpreadsheetTests(unittest.TestCase):
     def test_changed_workbook_snapshots_are_not_silently_combined(self):
         from spreadsheet_tools import _snapshot
         calls = []
-        def changing_snapshot(root, relative):
-            calls.append(relative)
-            return _snapshot(root, relative) + (b"changed" if len(calls) == 2 else b"")
+        def changing_snapshot(*args):
+            calls.append(args[1])
+            return _snapshot(*args) + (b"changed" if len(calls) == 2 else b"")
         with patch("spreadsheet_tools._snapshot", side_effect=changing_snapshot):
             result = run_task("Inspect budget.xlsx", Mock(), project=self.project, policy=self.policy, sheet="Expenses")
         self.assertEqual(result.status, "partial")

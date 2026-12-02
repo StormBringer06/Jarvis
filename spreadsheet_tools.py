@@ -13,7 +13,7 @@ from langchain_core.tools import tool
 from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
-from scoped_files import resolve_read_path
+from scoped_files import resolve_read_path, resolve_unlinked_path
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_EXPANDED_BYTES = 32 * 1024 * 1024
@@ -24,8 +24,10 @@ MAX_ROW = 10_000
 MAX_OUTPUT_CHARS = 6000
 
 
-def _snapshot(root: Path, relative_path: str) -> bytes:
+def _snapshot(root: Path, relative_path: str, single_file: Path | None = None) -> bytes:
     path = resolve_read_path(root, relative_path)
+    if single_file is not None and path != single_file:
+        raise ValueError("The attached file scope does not include that path")
     if path.suffix.casefold() != ".xlsx":
         raise ValueError("Only .xlsx workbooks are supported; .xls and .xlsm are not")
     with path.open("rb") as stream:
@@ -96,16 +98,31 @@ def _render(data):
     return "\n".join(lines)
 
 
-def create_spreadsheet_tools(read_root: str):
-    root = Path(read_root).resolve(strict=True)
+def create_spreadsheet_tools(read_root: str, *, tool_prefix: str = "", single_file: bool = False):
+    scope_label = Path(read_root).name
+    attached_file = None
+    root = resolve_unlinked_path(read_root)
+    if single_file:
+        if not root.is_file():
+            raise ValueError("Invalid attached spreadsheet")
+        attached_file = root
+        root = root.parent
     if not root.is_dir():
         raise ValueError("Invalid spreadsheet root")
 
-    @tool(response_format="content_and_artifact")
+    def tool_name(name):
+        return f"{tool_prefix}_{name}" if tool_prefix else name
+
+    scope_description = (f"the attached resource {scope_label!r}" if tool_prefix
+                         else "the active project or workspace")
+
+    @tool(tool_name("inspect_workbook"),
+          description=f"Inspect bounded XLSX sheet metadata in {scope_description}; does not change or calculate the workbook.",
+          response_format="content_and_artifact")
     def inspect_workbook(relative_path: str) -> tuple:
         """List an XLSX workbook's sheets and declared dimensions without changing it."""
         try:
-            raw = _snapshot(root, relative_path)
+            raw = _snapshot(root, relative_path, attached_file)
             with ExitStack() as stack:
                 workbook = _open(stack, raw, data_only=False)
                 names = workbook.sheetnames
@@ -119,7 +136,9 @@ def create_spreadsheet_tools(read_root: str):
         except Exception as exc:
             return f"Workbook error: {type(exc).__name__}: {exc}", {"ok": False}
 
-    @tool(response_format="content_and_artifact")
+    @tool(tool_name("read_workbook_range"),
+          description=f"Read one bounded XLSX range in {scope_description}; formulas and cached values stay separate and are not recalculated.",
+          response_format="content_and_artifact")
     def read_workbook_range(relative_path: str, sheet_name: str, cell_range: str = "A1:F10") -> tuple:
         """Read one XLSX range, preserving formulas and cached values separately.
 
@@ -135,7 +154,7 @@ def create_spreadsheet_tools(read_root: str):
             if (height < 1 or width < 1 or height > 50 or width > 20
                     or height * width > MAX_CELLS or last_row > MAX_ROW or last_col > 16384):
                 raise ValueError("Range exceeds the 200-cell, 50-row, 20-column or first-10000-row limits")
-            raw = _snapshot(root, relative_path)
+            raw = _snapshot(root, relative_path, attached_file)
             with ExitStack() as stack:
                 formulas = _open(stack, raw, data_only=False)
                 cached = _open(stack, raw, data_only=True)

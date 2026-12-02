@@ -45,11 +45,10 @@ Within chat:
 
 Registration grants no file access and does not change selection. The folder must
 exist; names are checked without case distinctions to prevent ambiguous duplicates.
-`/project NAME` pins the conversation until you switch. Requests naming another
-registered project require a real switch rather than silently using the wrong
-root. `/general` excludes project history. `/auto` matches registered names for
-each task independently; unrelated requests use General scope. Use `/project`
-for project follow-ups without repeating the name.
+`/project NAME` pins the conversation; naming a different project in a request
+switches the pin. `/general` excludes project history. `/auto` infers named
+projects and reuses recent context for file-oriented follow-ups; general
+questions use General scope. Ambiguous file tasks ask you to identify a project.
 
 Returning to a project restores its own recent conversation from this session.
 Other projects, General turns and other sessions are excluded.
@@ -71,7 +70,8 @@ Search the web for current Python release news
 /revoke
 ```
 
-Read and exact-URL/search-query grants are consumed by the next task, including failed or
+Read grants cover the selected project and its explicitly attached resources;
+exact-URL/search-query grants are consumed by the next task, including failed or
 ambiguous tasks. Switching project/mode clears them; resuming never restores
 them. The model, retrieved content and stored conversation cannot issue host
 commands. Existing `--allow-project-read`/`--allow-web` flags can grant the first
@@ -98,7 +98,10 @@ from `/task`. `/help` lists all commands.
 Reviewed text-file proposals also work in chat through `/task --edit-file ...
 --find ... --replace ... -- REQUEST`, followed by human `/review`, `/approve`,
 `/rollback`, `/reject` and `/edit-status` commands. See [editing usage](editing.md).
-Read grants never directly authorise file writes.
+Read grants never directly authorise file writes. In the web app, a new workbook
+can be proposed inside a project and created only after a separate review and
+approval; the web app can also request a new project and native parent-folder
+selection.
 
 Read-only Git MCP inspection uses `/allow-read` plus `/allow-mcp-git`, followed
 by `/task --git-view status -- Read Git status`. Views also include `diff`,

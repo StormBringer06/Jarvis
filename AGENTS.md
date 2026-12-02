@@ -15,8 +15,8 @@ Keep virtual environments, credentials, local project registries, task history,
 and personal workspace contents out of Git. Respect `.gitignore`.
 
 Use the project's `.venv/Scripts/python.exe`. Run offline regression tests with
-`python -m unittest discover -s tests -v`. The older root-level `test_memory.py`
-writes sample task history and is not an isolated regression test.
+`python -m unittest discover -s tests -v`. Regression tests use temporary
+databases and do not write to the personal project registry.
 
 Keep model inference local through Ollama and preserve the zero-paid-API goal.
 

@@ -9,38 +9,55 @@ Python file association is needed. Run the environment's Python with
 folder or setting up a new checkout to recreate this machine-local shortcut.
 `launch_jarvis.pyw` remains the underlying launcher. Startup
 errors appear in a message box; logs are in the ignored `data/ui-server.log`.
-Ollama must be running with `qwen3:4b` for model answers. Arithmetic and explicit
-Git views do not need model inference. The UI adds no packages or paid APIs.
+Ollama must be running with `qwen3:4b` for model answers. Arithmetic does not
+need model inference. The UI adds no packages or paid APIs.
 
 ## Using it
 
-Write naturally and choose **Send message**, or press Ctrl + Enter. Under
-**Working context**, choose **General**, a project, or **Choose from my message**
-for existing deterministic project-name matching. **Add a project** registers an
-existing folder anywhere accessible to your Windows account without granting
-file access. **New chat** starts a separate conversation; **Your chats** resumes
-an existing one. Normal interaction requires no terminal commands.
+Write naturally and choose **Send message**, or press Ctrl + Enter. **Infer from
+my request** is the default: general questions stay general, while file-oriented
+requests use a named, recently used, or unambiguous project. Choose a project to
+pin the chat, or mention another project to switch context. **General** disables
+project context for that chat.
+
+**Add a project** opens the standard folder picker for an existing project folder.
+If you ask Jarvis to create a substantial new artifact such as a budgeting
+spreadsheet, Jarvis first asks permission to create a project, then opens a
+folder picker for its parent and creates a named child folder. The project is
+switched into the current conversation.
+
+**Add files** opens a multi-select file picker; **Add folder** attaches one folder.
+selected resources stay attached to the project across chats, can be removed
+from the sidebar, and never broaden to a shared parent directory. When used,
+each attached file/folder gets its own task-scoped read permission prompt.
+Attached resources are read-only context; reviewed edits and new workbooks are
+limited to the project's main folder.
+
+**New chat** starts a separate conversation; **Your chats** resumes an existing
+one. Normal interaction requires no terminal commands.
 
 Natural chat uses [semantic tool selection](semantic-agent.md), including file
 discovery and edit proposals. The model receives the available tool descriptions
 and selects an action; approval is still controlled by the host.
 
 Examples: “Calculate (125 * 48) + 375”, “Read main.py and explain how it works”,
-“Show git status”, “Read https://www.python.org/”, or “Replace the heading in
-notes.txt with Meeting notes”. **Task details** has optional workbook, sheet,
-cell range and Git view fields, which apply only to the next message.
+“Show git status”, “Read https://www.python.org/”, “Replace the heading in
+notes.txt with Meeting notes”, or “Create a new budgeting spreadsheet for the
+household”. Workbook, sheet, range and Git actions are inferred from the request;
+there is no tool-specific task-details form.
 
-Project selection filters displayed history. Automatic mode displays this chat's
-turns across its automatically selected projects; the model still receives only
-the existing bounded history for the actual project of the current task. The UI
-shows up to 100 turns; older records remain in SQLite.
+Automatic mode displays this chat's turns across its automatically selected
+projects; the model still receives only the bounded history for the actual
+project of the current task. General questions do not inherit project history.
+The UI shows up to 100 turns; older records remain in SQLite.
 
 ## Permission pop-ups
 
 Access is denied initially. A capability or tool needing access pauses execution
 and opens a host-generated pop-up showing your task, requested operation and
 scope. Choose **Approve for this task** or **Deny**. Escape also denies. Separate
-requests cover supported project-file reads, general workspace reads, local Git
+requests cover the project root and each attached resource separately, general
+workspace reads, local Git
 MCP access (in addition to project access), and each exact public HTTPS URL
 explicitly included in your message, plus each exact public web-search query.
 Search-result URLs are not granted and are never opened automatically.
@@ -53,8 +70,10 @@ commands and external writes remain unavailable. The
 [workbook editing workflow](spreadsheet-editing.md) supports bounded custom
 tables, cell updates, formulas and formatting after a separate complete review.
 
-File changes get a separate **Apply this exact file change?** pop-up with the
-complete diff, target, hashes and checks. Approval invokes the existing host
+File changes and new XLSX workbooks get a separate **Apply this exact file
+change?** pop-up with the complete diff, target, hashes and checks. New workbook
+approval uses a no-overwrite create operation and verifies the written bytes.
+Approval invokes the existing host
 workflow with a fresh review token, stale-file checks and retained original
 bytes. The token is handled internally. Approving reads never approves a write;
 denying the change rejects its proposal. Existing CLI review/rollback tools are

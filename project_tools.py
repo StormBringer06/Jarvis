@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from langchain_core.tools import tool
 from source_inspection import python_evidence
-from scoped_files import IGNORED_DIRS, resolve_read_path
+from scoped_files import IGNORED_DIRS, resolve_read_path, resolve_unlinked_path
 
 ALLOWED_EXTENSIONS = {
     ".py", ".js", ".jsx", ".ts", ".tsx",
@@ -18,18 +18,45 @@ MAX_OUTPUT_CHARS = 2400
 MAX_SCAN_FILES = 2000
 
 
-def create_project_tools(project_root: str):
-    """Create read-only tools restricted to one project."""
+def create_project_tools(project_root: str, *, tool_prefix: str = "", single_file: bool = False):
+    """Create read-only tools restricted to one project or attached resource."""
 
-    root = Path(project_root).resolve(strict=True)
+    scope_label = Path(project_root).name
+    root = resolve_unlinked_path(project_root)
+    attached_file = None
+    if single_file:
+        if not root.is_file():
+            raise ValueError("Invalid attached file")
+        attached_file = root
+        root = root.parent
 
     if not root.is_dir():
         raise ValueError("Invalid project directory")
 
     def safe_path(relative_path: str) -> Path:
-        return resolve_read_path(root, relative_path)
+        path = resolve_read_path(root, relative_path)
+        if attached_file is not None and path != attached_file:
+            raise ValueError("The attached file scope does not include that path")
+        return path
+
+    def relative_name(path: Path) -> str:
+        return path.name if attached_file is not None else path.relative_to(root).as_posix()
+
+    def tool_name(name: str) -> str:
+        return f"{tool_prefix}_{name}" if tool_prefix else name
+
+    scope_description = (f"the attached resource {scope_label!r}" if tool_prefix
+                         else "the active project")
 
     def readable_paths():
+        if attached_file is not None:
+            try:
+                path = safe_path(attached_file.name)
+                if path.is_file() and path.suffix.casefold() in ALLOWED_EXTENSIONS:
+                    yield attached_file.name, path
+            except (ValueError, OSError):
+                return
+            return
         scanned = 0
         for directory_count, (directory, dirs, files) in enumerate(os.walk(root, followlinks=False)):
             if directory_count >= MAX_SCAN_FILES:
@@ -50,27 +77,20 @@ def create_project_tools(project_root: str):
                 except (ValueError, OSError):
                     continue
 
-    @tool(response_format="content_and_artifact")
+    @tool(tool_name("list_project_files"),
+          description=f"List bounded readable source files in {scope_description}.",
+          response_format="content_and_artifact")
     def list_project_files() -> tuple:
-        """List readable source files in the active project."""
+        """List readable source files in the active project or attached resource."""
         files = []
 
         for relative, path in readable_paths():
-            if any(
-                part in IGNORED_DIRS
-                for part in path.relative_to(root).parts
-            ):
+            try:
+                resolved = safe_path(relative)
+                if resolved.is_file() and not any(part in IGNORED_DIRS for part in relative.split("/")):
+                    files.append(relative)
+            except (ValueError, OSError):
                 continue
-
-            if path.is_file() and path.suffix.casefold() in ALLOWED_EXTENSIONS:
-                try:
-                    resolved = safe_path(
-                        str(path.relative_to(root))
-                    )
-                    if resolved.is_file():
-                        files.append(str(path.relative_to(root)))
-                except (ValueError, OSError):
-                    continue
 
             if len(files) >= 200 or sum(len(f) + 1 for f in files) >= MAX_OUTPUT_CHARS:
                 break
@@ -78,7 +98,9 @@ def create_project_tools(project_root: str):
         return "\n".join(files) or "No readable files found", {
             "ok": True, "kind": "file_listing", "files": files, "complete": False}
 
-    @tool(response_format="content_and_artifact")
+    @tool(tool_name("inspect_python_file"),
+          description=f"Inspect Python structure in {scope_description} by parsing a bounded full file without executing it.",
+          response_format="content_and_artifact")
     def inspect_python_file(relative_path: str, query: str) -> tuple:
         """Inspect Python structure relevant to a question, including bottom-of-file code.
 
@@ -97,7 +119,7 @@ def create_project_tools(project_root: str):
                 raise ValueError("File too large")
             text = raw.decode("utf-8-sig")
             content, lines = python_evidence(text, query)
-            relative = path.relative_to(root).as_posix()
+            relative = relative_name(path)
             artifact = dict(ok=True, path=relative, kind="python_structure", lines=lines,
                             total_lines=len(text.splitlines()), complete=False)
             return (f"{relative} - selected static facts from full-file parsing; "
@@ -105,7 +127,9 @@ def create_project_tools(project_root: str):
         except (ValueError, OSError, UnicodeError, SyntaxError, RecursionError) as exc:
             return f"File error: {exc}", {"ok": False}
 
-    @tool(response_format="content_and_artifact")
+    @tool(tool_name("read_project_file"),
+          description=f"Read supported source or text lines from {scope_description}; at most 120 lines and 2400 output characters.",
+          response_format="content_and_artifact")
     def read_project_file(relative_path: str, start_line: int = 1,
                           end_line: int = 80) -> tuple:
         """Read a source line range, 1-based, up to 120 lines and 2400 chars.
@@ -143,7 +167,7 @@ def create_project_tools(project_root: str):
             if lines and not output:
                 raise ValueError("Line exceeds output limit")
             last = start_line + len(output) - 1
-            relative = path.relative_to(root).as_posix()
+            relative = relative_name(path)
             complete = not lines or (start_line == 1 and last == len(lines))
             artifact = dict(ok=True, path=relative, start_line=start_line,
                             end_line=last, total_lines=len(lines), complete=complete)
@@ -154,7 +178,9 @@ def create_project_tools(project_root: str):
         except (ValueError, OSError, UnicodeError) as exc:
             return f"File error: {exc}", {"ok": False}
 
-    @tool(response_format="content_and_artifact")
+    @tool(tool_name("search_project_files"),
+          description=f"Search readable source and text files in {scope_description} for an exact text fragment.",
+          response_format="content_and_artifact")
     def search_project_files(query: str) -> tuple:
         """Search readable project files for an exact text fragment."""
         if not query or len(query) > 200:
@@ -163,10 +189,7 @@ def create_project_tools(project_root: str):
         matches = []
 
         for relative, path in readable_paths():
-            if any(
-                part in IGNORED_DIRS
-                for part in path.relative_to(root).parts
-            ):
+            if any(part in IGNORED_DIRS for part in relative.split("/")):
                 continue
 
             if not path.is_file():
@@ -176,9 +199,7 @@ def create_project_tools(project_root: str):
                 continue
 
             try:
-                resolved = safe_path(
-                    str(path.relative_to(root))
-                )
+                resolved = safe_path(relative)
 
                 if resolved.stat().st_size > MAX_FILE_BYTES:
                     continue
@@ -192,7 +213,7 @@ def create_project_tools(project_root: str):
                 for number, line in enumerate(lines, 1):
                     if query.lower() in line.lower():
                         matches.append(
-                            f"{path.relative_to(root)}:"
+                            f"{relative}:"
                             f"{number}: {line[:200]}"
                         )
 

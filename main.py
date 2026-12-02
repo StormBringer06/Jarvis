@@ -5,7 +5,8 @@ from local_model import LocalAgentModel
 
 from capabilities import Policy
 from coordinator import CAPABILITIES, run_task
-from memory import init_database, list_projects, register_project, list_sessions, save_run
+from memory import (init_database, list_projects, register_project, list_sessions, save_run,
+                    list_project_resources)
 from web_tools import normalise_url, requested_search_queries, requested_urls
 from project_selection import resolve_project
 from sessions import ChatSession, chat_loop, print_result
@@ -157,7 +158,9 @@ def cli():
             parser.error(str(exc))
         return
     policy = Policy(workspace_read=not args.no_workspace_read,
-                    project_read_roots=frozenset([project["root_path"]]) if args.allow_project_read else frozenset(),
+                    project_read_roots=frozenset([project["root_path"]] +
+                        [item["path"] for item in list_project_resources(project["id"])])
+                        if args.allow_project_read else frozenset(),
                     web_read_urls=web_grants,
                     web_search_queries=search_grants,
                     mcp_git_roots=frozenset([project["root_path"]]) if args.allow_mcp_git else frozenset())

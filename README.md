@@ -5,9 +5,9 @@ SQLite. Jarvis combines conversational answers with permission-controlled tools
 for project files, spreadsheets, public web pages and local Git repositories.
 Model inference runs locally; no paid model API is required.
 
-The main interface is a temporary browser chat app with project selection,
-saved conversations and permission pop-ups. Terminal commands remain available
-for development and testing.
+The main interface is a temporary browser chat app with inferred project
+context, native Windows file/folder pickers, saved conversations and permission
+pop-ups. Terminal commands remain available for development and testing.
 
 ## Current capabilities
 
@@ -21,7 +21,7 @@ for development and testing.
 | Reviewed text edits | Propose an exact replacement in an existing supported UTF-8 text/source file. |
 | Public web | Search the public web and read explicitly supplied public HTTPS pages after approval. |
 | Local Git | Read status, staged/unstaged diffs and recent commits through a restricted local MCP server. |
-| Projects and conversations | Register existing folders, switch working context and resume saved chats. |
+| Projects and conversations | Infer project context, attach files/folders, create projects on request, switch context and resume saved chats. |
 
 Normal chat uses semantic tool selection: the model chooses from the available
 tools rather than requiring particular spreadsheet request wording. The host
@@ -118,12 +118,13 @@ inference stays local; approved web-page tools make their own network requests.
 
 ## Everyday use
 
-1. Open the app and choose **Add a project** to register an existing folder.
-2. Select that project under **Working context**, or choose **General** for
-   conversation without a selected project.
-3. Write a request and choose **Send message**, or press **Ctrl + Enter**.
-4. Approve or deny any requested access in the permission pop-up.
-5. For a file change, review the complete proposed change and separately approve
+1. Open the app and write naturally; **Infer from my request** is the default.
+2. Choose **Add a project** to register an existing folder, or ask Jarvis to
+   create a project for a substantial new artifact and select its parent folder.
+3. Use **Add files** or **Add folder** to attach persistent read-only resources.
+4. Choose **General** to exclude project context, or select a project to pin it.
+5. Send the request and approve or deny any required access pop-up.
+6. For a file change, review the complete proposed change and separately approve
    the write. Preparing a proposal does not change the file.
 
 Example requests:
@@ -136,21 +137,27 @@ Example requests:
 - “Read https://www.python.org/ and summarise the page.”
 - “Search the web for current Python release news.”
 
-Use **Task details** for optional workbook, worksheet, cell range and Git view
-settings. Use **New chat** for a separate conversation and **Your chats** to
-resume an existing one.
+Workbook, worksheet, range and Git actions are inferred from the request rather
+than a tool-specific **Task details** form. Use **New chat** for a separate
+conversation and **Your chats** to resume an existing one.
 
-### Project folders and switching
+### Project folders, resources and switching
 
 Files do **not** need to live inside the Jarvis directory. A registered project
-can point to another existing folder accessible to your Windows account.
-Supported file tools stay within the selected root and apply additional path,
-file-type and size restrictions. Registering a folder does not grant access.
+can point to another existing folder accessible to your Windows account; the
+standard Windows folder picker selects it. **Add files** supports multiple
+selections, while **Add folder** can be used repeatedly. Resources remain
+attached to their project but retain separate task-scoped read permission. They
+are read-only context; reviewed edits and new workbooks are limited to the
+project's main folder.
 
-Switching the working context changes the scope used for subsequent tasks and
-the history displayed in the UI. The model receives bounded conversation
-reference for the current session and project. Saved history does not restore
-permissions. You cannot switch projects or chats while a task is active.
+New chats infer context from a named project, the recent project for file tasks,
+or the sole registered project when appropriate. General questions stay
+unscoped. Mention another registered project to switch during a chat, or select
+one to pin it. If a substantial new file artifact needs a project, Jarvis asks
+permission and opens a parent-folder picker before creating a named child
+folder. Switching context changes the displayed history; saved history never
+restores permissions.
 
 ### Permissions and data
 
@@ -158,7 +165,9 @@ permissions. You cannot switch projects or chats while a task is active.
   asks again. Git reads require their own approval as well as project access.
 - Page reads are limited to exact public HTTPS URLs supplied for the task. Search
   requires separate approval for the exact query; result pages are never opened automatically.
-- Every supported file write requires a separate complete review and approval.
+- Every supported file write, including a new XLSX workbook, requires a separate
+  complete review and approval. New workbook creation refuses to overwrite an
+  existing target.
   Approval is bound to the stored proposal and original file state; stale files
   are refused and original bytes are retained for rollback.
 - The model has no approval/apply tool. Its text cannot authorise a write.
@@ -200,8 +209,8 @@ Run the isolated offline regression suite:
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Tests use temporary databases and fixture files. Do not use the older root-level
-`test_memory.py` as an isolated regression test: it writes sample task history.
+Tests use temporary databases and fixture files; they do not write to the
+personal project registry.
 
 With Ollama running, run the live model evaluations separately:
 

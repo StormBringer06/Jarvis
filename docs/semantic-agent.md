@@ -5,10 +5,12 @@ tools from the registered catalogue. It does not route example-table requests
 through wording-specific patterns. Proposal tools are exposed according to
 project scope and policy, rather than the words used in a message.
 
-Literal arithmetic retains a deterministic shortcut. Explicit Task details Git
-views and CLI specialist capabilities remain deterministic workflows for direct
-use and testing. Legacy CLI `auto` read shortcuts remain for compatibility;
-`--capability general` exercises the agent loop. Natural web chat uses that loop.
+Literal arithmetic retains a deterministic shortcut. CLI specialist options
+remain deterministic workflows for direct use and testing. Natural web chat infers workbook and Git actions from the user's
+request, without a tool-specific task-details form. New-project requests use a
+separate host permission and native parent-folder picker before project tools
+become available. Legacy CLI `auto` read shortcuts remain for compatibility;
+`--capability general` exercises the agent loop.
 
 `local_model.py` uses the installed Qwen3 4B through Ollama. Each turn proceeds
 through bounded semantic decisions:

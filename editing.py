@@ -25,7 +25,7 @@ from uuid import uuid4
 
 from memory import connect, get_project
 from project_tools import ALLOWED_EXTENSIONS
-from scoped_files import resolve_read_path
+from scoped_files import resolve_read_path, resolve_unlinked_path
 
 MAX_BYTES = 100_000
 MAX_OPERAND = 8000
@@ -57,7 +57,7 @@ def _project(project_id):
     project = get_project(project_id)
     if project is None:
         raise ValueError("Select a registered project")
-    return Path(project["root_path"]).resolve(strict=True)
+    return resolve_unlinked_path(project["root_path"])
 
 
 def _snapshot(root, relative_path):
@@ -133,7 +133,8 @@ def _diff(row):
     if Path(row["relative_path"]).suffix.casefold() == ".xlsx":
         if row.get("plan_json"):
             from workbook_changes import review_plan
-            return review_plan(row["before_data"], row["after_data"], json.loads(row["plan_json"]))
+            heading = "CREATE new XLSX workbook\n" if row["operation"] == "create" else ""
+            return heading + review_plan(row["before_data"], row["after_data"], json.loads(row["plan_json"]))
         from spreadsheet_editing import review_change
         return review_change(row["before_data"], row["after_data"])
     before = _display(row["before_data"].decode("utf-8-sig"))
@@ -147,15 +148,20 @@ def _store(project_id, session_id, relative_path, before, after, metadata, opera
     _initialise()
     root = _project(project_id)
     path = resolve_read_path(root, relative_path)
+    if operation == "create":
+        if path.exists() or not path.parent.is_dir():
+            raise ValueError("New workbook target already exists or its parent folder is missing")
+        metadata = path.parent.stat()
     now = datetime.now(timezone.utc)
     row = dict(id=str(uuid4()), project_id=project_id, session_id=session_id, root=str(root),
         relative_path=path.relative_to(root).as_posix(), operation=operation, parent_id=parent_id,
         before_data=before, after_data=after,
-        identity_json=json.dumps([metadata.st_dev, metadata.st_ino]),
+        identity_json=json.dumps([metadata.st_dev, metadata.st_ino, "create"] if operation == "create"
+                                 else [metadata.st_dev, metadata.st_ino]),
         checks_json=json.dumps(_checks(path, after, syntax=operation != "rollback")), created_at=now.isoformat(),
         expires_at=(now + timedelta(hours=24)).isoformat(),
         plan_json=json.dumps(workbook_plan, sort_keys=True, ensure_ascii=True) if workbook_plan is not None else None)
-    if before == after:
+    if before == after and operation != "create":
         raise ValueError("The proposed change would leave the file unchanged")
     if len(_diff(row)) > MAX_DIFF:
         raise ValueError("Diff exceeds the complete-review limit; split the edit into smaller changes")
@@ -208,6 +214,14 @@ def _pending(row):
 
 
 def _unchanged(row):
+    if row["operation"] == "create":
+        path = resolve_read_path(Path(row["root"]), row["relative_path"])
+        if path.exists() or not path.parent.is_dir():
+            raise ValueError("New workbook target or its parent folder changed; no write was made")
+        metadata = path.parent.stat()
+        if [metadata.st_dev, metadata.st_ino, "create"] != json.loads(row["identity_json"]):
+            raise ValueError("New workbook parent folder changed; no write was made")
+        return path, metadata
     path, data, metadata = _snapshot(Path(row["root"]), row["relative_path"])
     if (data != row["before_data"] or [metadata.st_dev, metadata.st_ino] != json.loads(row["identity_json"])):
         raise ValueError("File changed since the proposal; no write was made")
@@ -250,6 +264,14 @@ def _replace_file(temporary, target):
         os.replace(temporary, target)
 
 
+def _create_file(temporary, target):
+    if os.name == "nt":
+        os.rename(temporary, target)
+    else:
+        os.link(temporary, target)
+        temporary.unlink()
+
+
 def approve_edit(proposal_id, token, project_id, session_id=None):
     _initialise()
     with connect() as conn:
@@ -270,11 +292,15 @@ def approve_edit(proposal_id, token, project_id, session_id=None):
             stream.write(row["after_data"])
             stream.flush()
             os.fsync(stream.fileno())
-        os.chmod(temporary, stat.S_IMODE(metadata.st_mode))
-        if os.name != "nt":
-            os.chown(temporary, metadata.st_uid, metadata.st_gid)
+        if row["operation"] != "create":
+            os.chmod(temporary, stat.S_IMODE(metadata.st_mode))
+            if os.name != "nt":
+                os.chown(temporary, metadata.st_uid, metadata.st_gid)
         _unchanged(row)  # Recheck path, identity and bytes immediately before replacement.
-        _replace_file(temporary, path)
+        if row["operation"] == "create":
+            _create_file(temporary, path)
+        else:
+            _replace_file(temporary, path)
         _, actual, _ = _snapshot(Path(row["root"]), row["relative_path"])
         if actual != row["after_data"]:
             raise ValueError("Post-write verification failed; inspect the file before further action")
@@ -295,15 +321,23 @@ def edit_status(proposal_id, project_id, session_id=None):
         conn.execute("BEGIN IMMEDIATE")
         row = _load(proposal_id, project_id, session_id, conn)
         if row["state"] in {"applying", "needs_attention"}:
-            _, actual, _ = _snapshot(Path(row["root"]), row["relative_path"])
-            state = "applied" if actual == row["after_data"] else "failed" if actual == row["before_data"] else "needs_attention"
+            if row["operation"] == "create":
+                path = resolve_read_path(Path(row["root"]), row["relative_path"])
+                if path.exists():
+                    _, actual, _ = _snapshot(Path(row["root"]), row["relative_path"])
+                    state = "applied" if actual == row["after_data"] else "needs_attention"
+                else:
+                    state = "failed"
+            else:
+                _, actual, _ = _snapshot(Path(row["root"]), row["relative_path"])
+                state = "applied" if actual == row["after_data"] else "failed" if actual == row["before_data"] else "needs_attention"
             conn.execute("UPDATE edit_proposals SET state=? WHERE id=?", (state, proposal_id))
             _event(conn, proposal_id, "reconciled", state)
             if state == "applied" and row["operation"] == "rollback":
                 conn.execute("UPDATE edit_proposals SET state='rolled_back' WHERE id=?", (row["parent_id"],))
             row["state"] = state
     details = {}
-    if Path(row["relative_path"]).suffix.casefold() == ".xlsx" and row["operation"] == "edit":
+    if Path(row["relative_path"]).suffix.casefold() == ".xlsx" and row["operation"] in {"edit", "create"}:
         if row.get("plan_json"):
             from workbook_changes import plan_request, build_changes
             plan = json.loads(row["plan_json"])

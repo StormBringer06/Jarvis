@@ -16,6 +16,7 @@ class Effect(StrEnum):
     COMPUTE = "compute"
     WORKSPACE_READ = "workspace_read"
     PROJECT_READ = "project_read"
+    PROJECT_CREATE = "project_create"
     MCP_GIT_READ = "mcp_git_read"
     FILE_WRITE = "file_write"
     COMMAND = "command"
@@ -151,8 +152,10 @@ class ToolRegistry:
             error = ("Tool budget exceeded" if over_budget else
                      "Unknown tool" if entry is None else
                      "Permission denied" if not policy.authorise(entry.effect, entry.root,
-                         url=call.get("args", {}).get("url") if entry.effect == Effect.NETWORK else None,
-                         operation=name) else None)
+                          url=call.get("args", {}).get("url") if entry.effect == Effect.NETWORK else None,
+                          query=call.get("args", {}).get("query") if entry.effect == Effect.WEB_SEARCH else None,
+                          operation=(f"{name}: {call.get('args', {}).get('name', '')}"
+                                     if entry and entry.effect == Effect.PROJECT_CREATE else name)) else None)
             if error is None and entry.effect == Effect.NETWORK and policy.permission_gate is None and not policy.permits_url(call.get("args", {}).get("url")):
                 error = "URL was not explicitly granted for this task"
             if error:

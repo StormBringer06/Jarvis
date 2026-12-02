@@ -87,6 +87,111 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("test.xlsx", result["result"]["text"])
         self.assertEqual((result["result"]["tool_calls"], result["result"]["model_calls"]), (1, 2))
 
+    def test_attached_files_persist_and_request_their_own_read_permission(self):
+        self.project()
+        with tempfile.TemporaryDirectory() as external:
+            first = Path(external) / "reference.txt"
+            second = Path(external) / "budget.csv"
+            first.write_text("external reference", encoding="utf-8")
+            second.write_text("item,amount\nRent,1200\n", encoding="utf-8")
+            folder = Path(external) / "source"
+            folder.mkdir()
+            (folder / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+            session = memory.get_session(self.app.session_id)
+            scope = {"id": self.app.session_id, "mode": session["selection_mode"],
+                     "project_id": session["project_id"]}
+            with patch("windows_dialogs.choose_files", return_value=(str(first), str(second))):
+                state = self.app.add_resources("files", scope)
+            with patch("windows_dialogs.choose_directory", return_value=str(folder)):
+                state = self.app.add_resources("folder", scope)
+            resource = next(item for item in state["active_project"]["resources"]
+                            if item["path"] == str(first))
+            self.model.invoke.side_effect = [
+                AIMessage(content="", tool_calls=[dict(name=f"attached_{resource['id']}_read_project_file",
+                    args={"relative_path": first.name}, id="attached-read")]),
+                AIMessage(content="The reference says external reference."),
+            ]
+            job = self.start("Read reference.txt")
+            request = self.pending(job, "project_read")
+            self.assertEqual(request["scope"], str(first))
+            job.decide(request["id"], True)
+            result = self.finish(job)
+            self.assertIn("external reference", result["result"]["text"])
+            persisted = memory.list_project_resources(self.project_id)
+            self.assertEqual({item["path"] for item in persisted}, {str(first), str(second), str(folder)})
+
+    def test_attached_resources_reject_linked_scope_roots(self):
+        with tempfile.TemporaryDirectory() as external:
+            with patch("scoped_files.Path.is_junction", return_value=True):
+                with self.assertRaisesRegex(ValueError, "Symbolic links and junctions"):
+                    memory.add_project_resources(self.project_id, [external])
+
+    def test_new_project_and_new_workbook_require_separate_approvals(self):
+        from openpyxl import load_workbook
+        with tempfile.TemporaryDirectory() as parent:
+            workbook_path = Path(parent) / "Household budget" / "Budget.xlsx"
+            self.model.invoke.side_effect = [
+                AIMessage(content="", tool_calls=[dict(name="request_new_project",
+                    args={"name": "Household budget", "description": "Budget spreadsheet"}, id="create-project")]),
+                AIMessage(content="", tool_calls=[dict(name="propose_new_workbook",
+                    args={"relative_path": "Budget.xlsx", "changes": {
+                        "sheet_name": "Budget",
+                        "values": [["Category", "Amount"], ["Rent", 1200]],
+                        "as_table": True, "table_name": "Budget"}}, id="create-workbook")]),
+            ]
+            with patch("windows_dialogs.choose_directory", return_value=parent) as picker:
+                job = self.start("Create a new budgetting spreadsheet")
+                create = self.pending(job, "project_create")
+                self.assertEqual(create["scope"], "New project: Household budget")
+                picker.assert_not_called()
+                job.decide(create["id"], True)
+                read = self.pending(job, "project_read")
+                self.assertEqual(read["scope"], str(workbook_path.parent))
+                self.assertFalse(workbook_path.exists())
+                job.decide(read["id"], True)
+                write = self.pending(job, "file_write")
+                self.assertIn("CREATE new XLSX workbook", write["detail"])
+                self.assertFalse(workbook_path.exists())
+                job.decide(write["id"], True)
+                result = self.finish(job)
+                picker.assert_called_once()
+            self.assertEqual(result["status"], "completed", result)
+            workbook = load_workbook(workbook_path)
+            self.addCleanup(workbook.close)
+            self.assertEqual(workbook["Budget"]["A2"].value, "Rent")
+            self.assertEqual(memory.get_session(job.session_id)["selection_mode"], "auto")
+            self.assertEqual(memory.last_session_project_id(job.session_id),
+                             memory.get_project(next(p["id"] for p in memory.list_projects()
+                                                     if p["name"] == "Household budget"))["id"])
+
+    def test_new_workbook_approval_never_overwrites_a_new_target(self):
+        import re
+        from editing import approve_edit, review_edit
+        from workbook_changes import create_new_workbook_tool
+        target = self.root / "created.xlsx"
+        tool = create_new_workbook_tool(self.project_id, self.app.session_id)
+        proposal = tool.invoke(dict(name=tool.name, args={
+            "relative_path": target.name,
+            "changes": {"sheet_name": "Budget", "values": [["Category"], ["Rent"]]},
+        }, id="new-workbook", type="tool_call"))
+        review = review_edit(proposal.artifact["proposal_id"], self.project_id, self.app.session_id)
+        token = re.search(r"(?m)^Approval token: ([0-9a-f]+)$", review)[1]
+        target.write_bytes(b"created by another process")
+        with self.assertRaisesRegex(ValueError, "target or its parent folder changed"):
+            approve_edit(proposal.artifact["proposal_id"], token, self.project_id, self.app.session_id)
+        self.assertEqual(target.read_bytes(), b"created by another process")
+
+    def test_denied_new_project_does_not_open_folder_picker(self):
+        self.model.invoke.return_value = AIMessage(content="", tool_calls=[dict(name="request_new_project",
+            args={"name": "New budget", "description": ""}, id="create-project")])
+        with patch("windows_dialogs.choose_directory") as picker:
+            job = self.start("Create a new budget spreadsheet")
+            request = self.pending(job, "project_create")
+            job.decide(request["id"], False)
+            self.finish(job)
+        picker.assert_not_called()
+        self.assertNotIn("New budget", [item["name"] for item in memory.list_projects()])
+
     def test_workbook_example_table_uses_read_and_write_popups(self):
         from openpyxl import Workbook, load_workbook
         self.project()
@@ -410,6 +515,9 @@ class WebAppTests(unittest.TestCase):
         status, headers, page = request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn(b"permission-title", page)
+        self.assertIn(b"Add files", page)
+        self.assertNotIn(b"Task details", page)
+        self.assertNotIn(b"Folder path", page)
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
         cookie = headers["Set-Cookie"].split(";", 1)[0]
         self.assertEqual(request("GET", "/api/state")[0], 403)
@@ -418,7 +526,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(request("POST", "/api/new", {}, {**auth, "Origin": "https://evil.example"})[0], 403)
         self.assertEqual(request("POST", "/api/new", {}, {"Cookie": cookie, "Content-Type": "application/json"})[0], 403)
         self.assertEqual(request("POST", "/api/tasks", {"task": "2+2"}, auth)[0], 400)
-        data = {"task": "2+2", "scope": {"id": self.app.session_id, "mode": "general", "project_id": None}}
+        data = {"task": "2+2", "scope": {"id": self.app.session_id, "mode": "auto", "project_id": None}}
         status, _, raw = request("POST", "/api/tasks", data, auth)
         self.assertEqual(status, 202)
         self.finish(self.app.jobs[json.loads(raw)["id"]])

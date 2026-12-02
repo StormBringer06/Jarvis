@@ -28,8 +28,10 @@ not general file-access grants. Reviews perform targeted freshness checks.
 Natural-language requests such as `Edit notes.txt: replace "old" with "new"` can
 use the model's proposal tool when project reads are authorised. The local model
 may fail to produce a valid proposal; exact `--find`/`--replace` options provide a
-deterministic alternative. File creation, deletion, renaming, shell commands and
-spreadsheet editing are unsupported in this increment.
+deterministic alternative. Text-file creation/deletion, renaming, shell commands
+and spreadsheet editing are not part of this text-edit workflow. The web app
+supports a separate reviewed workflow for new XLSX workbooks; see
+[workbook editing](spreadsheet-editing.md).
 
 ## Chat
 
@@ -77,7 +79,7 @@ supported. Save the proposal IDs shown with each operation.
 
 ## Checks and limits
 
-- Existing files only, using the source/text extension allowlist. Linked, hard-linked,
+- Existing text/source files only, using the source/text extension allowlist. Linked, hard-linked,
   read-only, hidden/protected, binary, mixed-line-ending and oversized files are refused. Paths are
   confined to the proposal's registered project root.
 - At most 100000 bytes per file, 8000 characters per match/replacement operand,

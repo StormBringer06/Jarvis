@@ -4,6 +4,7 @@ The model reviewer is deliberately absent from the universal success path.
 Tool execution, source coverage, and answer correctness are separate properties.
 """
 from dataclasses import dataclass, field
+from pathlib import Path
 import re
 from typing import TypedDict
 from uuid import uuid4
@@ -12,7 +13,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langgraph.graph import StateGraph, START, END
 
 from capabilities import Budget, Effect, Policy, Receipt, ToolRegistry
-from project_tools import create_project_tools
+from project_tools import ALLOWED_EXTENSIONS, create_project_tools
 from tools import TOOLS
 from tools import WORKSPACE
 from web_tools import (requested_urls, requested_search_queries, normalise_url,
@@ -296,6 +297,10 @@ def agent(task: str, context: Context) -> TaskResult:
         "A tool result does not verify an interpretation. Keep answers concise. Use British English."
         " When a listed tool needs permission, request the tool normally; the host "
         "will ask the user. Never invent permission or ask them to type terminal commands."
+        " Infer workbook, sheet, range and Git actions from the request instead of "
+        "asking the user to fill in tool-specific task details."
+        " If you create a project, continue the original task with its newly available "
+        "project tools; creating the folder alone is not task completion."
         " If propose_text_edit is available, use it to prepare a reviewable exact "
         "replacement. No edit is applied by that tool. Only the human can approve "
         "through the host approval interface; never claim a proposed change was written."
@@ -394,6 +399,19 @@ def agent(task: str, context: Context) -> TaskResult:
         receipts.extend(results)
         if any(r.status == "succeeded" and r.artifact.get("kind") == "edit_proposal" for r in results):
             return TaskResult("general", "needs_approval", "proposal", "A proposal is ready for host review.", receipts)
+        created = next((r.artifact.get("project") for r in results
+                        if r.status == "succeeded" and r.artifact.get("kind") == "project_created"), None)
+        if created is not None:
+            context.project = created
+            try:
+                from spreadsheet_tools import create_spreadsheet_tools
+                _register_project_tools(context.registry, context.project, context.policy,
+                                        "general", context.session_id, create_spreadsheet_tools)
+            except (ValueError, OSError) as exc:
+                return TaskResult("general", "failed", "unverified",
+                                  f"Project was created, but its tools could not be prepared: {exc}", receipts)
+            available = context.registry.available(context.policy)
+            model = context.model.bind_tools(available) if available else context.model
         for receipt in results:
             message = receipt.message()
             if len(str(message.content)) > 1800:
@@ -531,11 +549,59 @@ workflow.add_edge("execute", END)
 app = workflow.compile()
 
 
+def _register_project_tools(registry, project, policy, requested, session_id,
+                            spreadsheet_factory=None):
+    root = project["root_path"]
+    if policy.available(Effect.PROJECT_READ, root):
+        for selected in create_project_tools(root):
+            registry.register(selected, Effect.PROJECT_READ, root)
+        for selected in create_discovery_tools(root):
+            registry.register(selected, Effect.PROJECT_READ, root)
+        if project.get("id") is not None and requested in {"propose_edit", "general"}:
+            from edit_tools import create_edit_tools
+            for selected in create_edit_tools(project["id"], session_id):
+                registry.register(selected, Effect.PROJECT_READ, root)
+        if project.get("id") is not None and requested in {"propose_spreadsheet_table", "general"}:
+            from spreadsheet_editing import create_spreadsheet_edit_tools
+            for selected in create_spreadsheet_edit_tools(project["id"], session_id):
+                registry.register(selected, Effect.PROJECT_READ, root)
+        if project.get("id") is not None and requested == "general":
+            from workbook_changes import create_workbook_edit_tools, create_new_workbook_tool
+            workbook_tools = create_workbook_edit_tools(project["id"], session_id)
+            workbook_tools.append(create_new_workbook_tool(project["id"], session_id))
+            for selected in workbook_tools:
+                registry.register(selected, Effect.PROJECT_READ, root)
+        if spreadsheet_factory:
+            for selected in spreadsheet_factory(root):
+                registry.register(selected, Effect.PROJECT_READ, root)
+
+    for resource in project.get("resources", []):
+        resource_path = resource["path"]
+        if not policy.available(Effect.PROJECT_READ, resource_path):
+            continue
+        prefix = f"attached_{resource['id']}"
+        is_file = resource["kind"] == "file"
+        selected_path = Path(resource_path)
+        if not is_file or selected_path.suffix.casefold() in ALLOWED_EXTENSIONS:
+            for selected in create_project_tools(resource_path, tool_prefix=prefix, single_file=is_file):
+                registry.register(selected, Effect.PROJECT_READ, resource_path)
+        if not is_file:
+            for selected in create_discovery_tools(resource_path, tool_prefix=prefix):
+                registry.register(selected, Effect.PROJECT_READ, resource_path)
+        if spreadsheet_factory and (not is_file or selected_path.suffix.casefold() == ".xlsx"):
+            for selected in spreadsheet_factory(resource_path, tool_prefix=prefix, single_file=is_file):
+                registry.register(selected, Effect.PROJECT_READ, resource_path)
+
+
 def run_task(task: str, model, *, project=None, policy=None, capability="auto", budget=None,
              workbook=None, sheet=None, cell_range=None, urls=(), conversation=(),
              edit_file=None, old_text=None, new_text=None, session_id=None, git_view=None) -> TaskResult:
     if not task.strip() or len(task) > 6000:
         return TaskResult(capability, "needs_input", "unverified", "Provide a task of 1 to 6000 characters.")
+    if project and project.get("id") is not None and "resources" not in project:
+        import memory
+        project = dict(project)
+        project["resources"] = memory.list_project_resources(project["id"])
     registry = ToolRegistry()
     for tool in TOOLS:
         # General workspace files are not exposed while another project is selected.
@@ -543,6 +609,9 @@ def run_task(task: str, model, *, project=None, policy=None, capability="auto", 
             continue
         registry.register(tool, Effect.COMPUTE if tool.name == "calculator" else Effect.WORKSPACE_READ)
     resolved_policy = policy if policy is not None else Policy()
+    if resolved_policy.available(Effect.PROJECT_CREATE):
+        from project_creation import create_project_tool
+        registry.register(create_project_tool(resolved_policy.permission_gate), Effect.PROJECT_CREATE)
     requested = "propose_edit" if capability == "auto" and edit_file is not None else capability
     if requested == "auto":
         requested = choose_capability(task)
@@ -569,25 +638,8 @@ def run_task(task: str, model, *, project=None, policy=None, capability="auto", 
             registry.register(tool, Effect.WORKSPACE_READ)
     if project and resolved_policy.available(Effect.PROJECT_READ, project["root_path"]):
         try:
-            for tool in create_project_tools(project["root_path"]):
-                registry.register(tool, Effect.PROJECT_READ, project["root_path"])
-            for tool in create_discovery_tools(project["root_path"]):
-                registry.register(tool, Effect.PROJECT_READ, project["root_path"])
-            if project.get("id") is not None and requested in {"propose_edit", "general"}:
-                from edit_tools import create_edit_tools
-                for tool in create_edit_tools(project["id"], session_id):
-                    registry.register(tool, Effect.PROJECT_READ, project["root_path"])
-            if project.get("id") is not None and requested in {"propose_spreadsheet_table", "general"}:
-                from spreadsheet_editing import create_spreadsheet_edit_tools
-                for tool in create_spreadsheet_edit_tools(project["id"], session_id):
-                    registry.register(tool, Effect.PROJECT_READ, project["root_path"])
-            if project.get("id") is not None and requested == "general":
-                from workbook_changes import create_workbook_edit_tools
-                for tool in create_workbook_edit_tools(project["id"], session_id):
-                    registry.register(tool, Effect.PROJECT_READ, project["root_path"])
-            if create_spreadsheet_tools:
-                for tool in create_spreadsheet_tools(project["root_path"]):
-                    registry.register(tool, Effect.PROJECT_READ, project["root_path"])
+            _register_project_tools(registry, project, resolved_policy, requested, session_id,
+                                    create_spreadsheet_tools)
         except (ValueError, OSError) as exc:
             return TaskResult(capability, "failed", "unverified", f"Project tools unavailable: {exc}")
     mcp_error = None

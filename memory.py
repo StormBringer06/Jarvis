@@ -4,8 +4,10 @@ import json
 from dataclasses import asdict
 from contextlib import contextmanager
 from pathlib import Path
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
+from scoped_files import resolve_read_path, resolve_unlinked_path
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -34,6 +36,17 @@ def init_database():
                 root_path TEXT NOT NULL,
                 summary TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS project_resources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('file', 'folder')),
+                added_at TEXT NOT NULL,
+                FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                UNIQUE(project_id, path)
             )
         """)
 
@@ -107,7 +120,10 @@ def register_project(name, description, root_path):
     name = name.strip()
     if not name or len(name) > 80 or not name.isprintable():
         raise ValueError("Use a printable project name of 1 to 80 characters")
-    root = Path(root_path).expanduser().resolve()
+    selected_root = Path(root_path).expanduser()
+    if not selected_root.is_absolute() or not selected_root.exists():
+        raise ValueError(f"Project directory does not exist: {selected_root}")
+    root = resolve_unlinked_path(selected_root)
 
     if not root.is_dir():
         raise ValueError(
@@ -129,6 +145,98 @@ def register_project(name, description, root_path):
             datetime.now(timezone.utc).isoformat()
         ))
         return cursor.lastrowid
+
+
+def validate_project_name(name):
+    name = name.strip()
+    reserved = {"con", "prn", "aux", "nul"} | {
+        f"{prefix}{number}" for prefix in ("com", "lpt") for number in range(1, 10)
+    }
+    if (not name or len(name) > 80 or name in {".", ".."}
+            or name.rstrip(" .") != name
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+            or name.split(".", 1)[0].casefold() in reserved):
+        raise ValueError("Use a valid Windows folder name of 1 to 80 characters")
+    return name
+
+
+def create_project_folder(name, description, parent_path):
+    name = validate_project_name(name)
+    parent = resolve_unlinked_path(parent_path)
+    if not parent.is_dir() or parent == Path(parent.anchor):
+        raise ValueError("Choose an existing parent folder, not a drive root")
+    root = parent / name
+    root.mkdir()
+    try:
+        project_id = register_project(name, description, root)
+    except (ValueError, sqlite3.Error, OSError):
+        root.rmdir()
+        raise
+    return get_project(project_id)
+
+
+def _validate_project_resource(path, project_root):
+    from project_tools import ALLOWED_EXTENSIONS
+
+    selected = Path(path).expanduser()
+    if not selected.is_absolute() or not selected.exists():
+        raise ValueError("Choose an existing file or folder")
+    resolved = resolve_unlinked_path(selected)
+    if not resolved.is_file() and not resolved.is_dir():
+        raise ValueError("Choose a regular file or folder")
+    anchor = Path(resolved.anchor)
+    checked = resolve_read_path(anchor, resolved.relative_to(anchor).as_posix())
+    if checked != resolved:
+        raise ValueError("Selected path changed while it was being checked")
+    if resolved.is_file() and resolved.suffix.casefold() not in ALLOWED_EXTENSIONS | {".xlsx"}:
+        raise ValueError("Choose a supported source, text or XLSX file")
+    project_root = resolve_unlinked_path(project_root)
+    if resolved == project_root or project_root.is_relative_to(resolved):
+        raise ValueError("A resource folder cannot include the project's main folder")
+    if resolved.is_relative_to(project_root):
+        raise ValueError("That file or folder is already inside the project's main folder")
+    return resolved, "file" if resolved.is_file() else "folder"
+
+
+def add_project_resources(project_id, paths):
+    project = get_project(project_id)
+    if project is None:
+        raise ValueError("Unknown project")
+    existing = list_project_resources(project_id)
+    known = [Path(resource["path"]) for resource in existing]
+    prepared = []
+    for path in paths:
+        resolved, kind = _validate_project_resource(path, project["root_path"])
+        if any(resolved == item or (item.is_dir() and resolved.is_relative_to(item))
+               for item in known + [item[0] for item in prepared]):
+            continue
+        if any(resolved.is_dir() and item.is_relative_to(resolved)
+               for item in known + [item[0] for item in prepared]):
+            raise ValueError("A selected folder overlaps an existing project resource")
+        prepared.append((resolved, kind))
+    with connect() as conn:
+        conn.executemany("""INSERT OR IGNORE INTO project_resources
+            (project_id, path, kind, added_at) VALUES (?, ?, ?, ?)""",
+            [(project_id, str(path), kind, datetime.now(timezone.utc).isoformat())
+             for path, kind in prepared])
+    return list_project_resources(project_id)
+
+
+def list_project_resources(project_id):
+    init_database()
+    with connect() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""SELECT id, project_id, path, kind, added_at
+            FROM project_resources WHERE project_id=? ORDER BY id""", (project_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def remove_project_resource(project_id, resource_id):
+    with connect() as conn:
+        cursor = conn.execute("DELETE FROM project_resources WHERE id=? AND project_id=?",
+                              (resource_id, project_id))
+        if cursor.rowcount != 1:
+            raise ValueError("Unknown project resource")
 
 
 def list_projects():
@@ -292,3 +400,19 @@ def session_history(session_id, project_id, limit=2):
             (session_id, project_id, min(max(limit, 0), 2))).fetchall()
     return [dict(task=row["task"][:300], result=row["result"][:600], status=row["status"],
                  verification=row["verification"]) for row in reversed(rows)]
+
+
+def last_session_project_id(session_id):
+    with connect() as conn:
+        row = conn.execute("""SELECT project_id FROM session_turns
+            WHERE session_id=? AND project_id IS NOT NULL
+            ORDER BY sequence DESC LIMIT 1""", (session_id,)).fetchone()
+    return row[0] if row else None
+
+
+def recent_project_id():
+    with connect() as conn:
+        row = conn.execute("""SELECT t.project_id FROM session_turns t
+            JOIN task_runs r ON r.id=t.run_id WHERE t.project_id IS NOT NULL
+            ORDER BY r.created_at DESC LIMIT 1""").fetchone()
+    return row[0] if row else None

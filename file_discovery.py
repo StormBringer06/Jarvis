@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 from langchain_core.tools import tool
-from scoped_files import resolve_read_path
+from scoped_files import resolve_read_path, resolve_unlinked_path
 
 SPREADSHEET_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".ods"}
 MAX_ENTRIES = 2000
@@ -16,7 +16,7 @@ MAX_SECONDS = 2
 
 
 def discover_spreadsheets(root):
-    root = Path(root).resolve(strict=True)
+    root = resolve_unlinked_path(root)
     if not root.is_dir():
         raise ValueError("Invalid discovery directory")
     directories = deque([root])
@@ -71,12 +71,16 @@ def render_listing(data):
     return "\n".join(lines)
 
 
-def create_discovery_tools(root):
-    root = Path(root).resolve(strict=True)
+def create_discovery_tools(root, *, tool_prefix: str = ""):
+    root = resolve_unlinked_path(root)
     if not root.is_dir():
         raise ValueError("Invalid discovery directory")
 
-    @tool(response_format="content_and_artifact")
+    name = f"{tool_prefix}_list_spreadsheets" if tool_prefix else "list_spreadsheets"
+    scope_description = f"the attached folder {root.name!r}" if tool_prefix else "the selected root"
+
+    @tool(name, description=f"List bounded .xlsx, .xls, .xlsm, .csv, .tsv and .ods filenames in {scope_description}; never opens workbook contents.",
+          response_format="content_and_artifact")
     def list_spreadsheets() -> tuple:
         """List spreadsheet filenames in the selected root, including nested folders.
 

@@ -15,11 +15,16 @@
     <select id="chats" aria-label="Resume a chat"></select>
     <div class="scope-card">
       <label for="scope">Working context</label>
-      <select id="scope"><option value="general">General</option><option value="auto">Choose from my message</option></select>
-      <p id="scope-description">Ask a question or choose a project to work with its files.</p>
+      <select id="scope"><option value="auto">Infer from my request</option><option value="general">General</option></select>
+      <p id="scope-description">Jarvis infers when a project is relevant. Choose a project to pin this chat.</p>
       <button id="add-project" class="text-button">Add a project</button>
+      <div id="project-resources-panel" hidden>
+        <p id="project-root"></p>
+        <ul id="project-resources" aria-label="Attached project resources"></ul>
+        <div class="resource-actions"><button id="add-files" class="secondary" type="button">＋ Add files</button><button id="add-folder" class="secondary" type="button">＋ Add folder</button></div>
+      </div>
     </div>
-    <div class="sidebar-note"><strong>You stay in control.</strong><p>Jarvis asks before accessing files, reading web pages or using Git. File changes get their own review.</p><span>Local Ollama · Qwen3 4B</span></div>
+    <div class="sidebar-note"><strong>You stay in control.</strong><p>Jarvis asks before accessing project files, reading web pages or using Git. File changes get their own review.</p><span>Local Ollama · Qwen3 4B</span></div>
   </aside>
   <main>
     <header><div><span class="eyebrow">YOUR LOCAL ASSISTANT</span><h1 id="heading">A little help with anything.</h1></div><span class="local-badge">On your computer</span></header>
@@ -30,11 +35,7 @@
       <form id="composer">
         <label for="message" class="sr-only">Message Jarvis</label>
         <textarea id="message" rows="3" maxlength="6000" placeholder="Ask Jarvis anything, or describe what you’d like to do…" required></textarea>
-        <div class="composer-bottom"><button id="details-toggle" class="text-button" type="button" aria-expanded="false">Task details</button><span class="keyboard-hint">Ctrl + Enter to send</span><button id="send" type="submit">Send message</button></div>
-        <div id="task-details" hidden>
-          <p>Optional details for a specific file or Git view. Access is still requested when needed.</p>
-          <div class="detail-grid"><label>Workbook<input id="workbook" placeholder="Budget.xlsx"></label><label>Worksheet<input id="sheet" placeholder="Expenses"></label><label>Cell range<input id="cell-range" placeholder="A1:F10"></label><label>Git view<select id="git-view"><option value="">Choose automatically</option><option value="status">Status</option><option value="diff">Unstaged changes</option><option value="staged">Staged changes</option><option value="log">Recent commits</option><option value="overview">Overview</option></select></label></div>
-        </div>
+        <div class="composer-bottom"><span class="keyboard-hint">Ctrl + Enter to send</span><button id="send" type="submit">Send message</button></div>
       </form>
       <p class="footnote">Approvals last for this task only. Jarvis can make mistakes; check important results.</p>
     </div>
@@ -49,7 +50,7 @@
     <div class="dialog-actions"><button id="deny" class="secondary">Deny</button><button id="approve">Approve for this task</button></div>
   </dialog>
   <dialog id="project-dialog" aria-labelledby="project-title">
-    <form id="project-form"><span class="eyebrow">WORK WITH YOUR FILES</span><h2 id="project-title">Add a project</h2><p>Choose a name and the existing folder on this computer. Adding it does not grant file access.</p><label for="project-name">Project name</label><input id="project-name" required maxlength="80" placeholder="My project"><label for="project-path">Folder path</label><input id="project-path" required placeholder="C:\Users\you\Documents\My project"><p id="project-error" role="alert"></p><div class="dialog-actions"><button id="project-cancel" type="button" class="secondary">Cancel</button><button type="submit">Add project</button></div></form>
+    <form id="project-form"><span class="eyebrow">WORK WITH YOUR FILES</span><h2 id="project-title">Add a project</h2><p>Choose an existing folder with the standard folder picker. Adding it does not grant file access.</p><label for="project-name">Project name</label><input id="project-name" required maxlength="80" placeholder="My project"><button id="choose-project-folder" class="secondary" type="button">Choose folder…</button><p id="chosen-project-folder" class="selected-path">No folder selected</p><p id="project-error" role="alert"></p><div class="dialog-actions"><button id="project-cancel" type="button" class="secondary">Cancel</button><button type="submit">Add project</button></div></form>
   </dialog>
 </body>
 </html>

@@ -909,3 +909,40 @@ def create_workbook_edit_tools(project_id, session_id=None):
         except Exception as exc:
             return f"Workbook proposal failed: {type(exc).__name__}: {exc}", {"ok": False}
     return [propose_workbook_changes]
+
+
+def create_new_workbook_tool(project_id, session_id=None):
+    @tool(response_format="content_and_artifact")
+    def propose_new_workbook(relative_path: str, changes: WorksheetChanges) -> tuple:
+        """Propose a new XLSX workbook inside the active project's main folder.
+
+        Include its first worksheet name and requested values, formulas, table
+        and formatting. The file is not created until the host reviews and
+        separately approves the complete workbook proposal.
+        """
+        try:
+            from openpyxl import Workbook
+            from editing import _project, _store
+            if not relative_path.casefold().endswith(".xlsx"):
+                raise ValueError("New workbooks must use the .xlsx extension")
+            request = WorksheetChanges.model_validate(changes)
+            request = request.model_copy(update={"create_sheet": False})
+            workbook = Workbook()
+            workbook.active.title = request.sheet_name
+            stream = BytesIO()
+            workbook.save(stream)
+            workbook.close()
+            before = stream.getvalue()
+            after, summary = build_changes(before, request)
+            plan = dict(version=1, kind="worksheet_changes", request=request.model_dump(exclude_none=True))
+            proposal_id = _store(project_id, session_id, relative_path, before, after, None,
+                                 operation="create", workbook_plan=plan)
+            return (f"New workbook proposal prepared for {relative_path}. "
+                    "No file was created; human approval is required.",
+                    dict(ok=True, kind="edit_proposal", proposal_id=proposal_id,
+                         operation="create", worksheet=request.sheet_name,
+                         changed_cells=len(summary["cells"]), recalculated=False))
+        except Exception as exc:
+            return f"New workbook proposal failed: {type(exc).__name__}: {exc}", {"ok": False}
+
+    return propose_new_workbook

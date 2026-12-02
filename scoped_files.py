@@ -7,6 +7,18 @@ IGNORED_DIRS = {
 }
 
 
+def resolve_unlinked_path(path: str | Path) -> Path:
+    selected = Path(path).expanduser()
+    if not selected.is_absolute():
+        raise ValueError("Choose an absolute file or folder path")
+    current = selected
+    while current != current.parent:
+        if current.is_symlink() or current.is_junction():
+            raise ValueError("Symbolic links and junctions are forbidden")
+        current = current.parent
+    return selected.resolve(strict=True)
+
+
 def resolve_read_path(root: Path, relative_path: str) -> Path:
     candidate = Path(relative_path)
     if candidate.is_absolute() or candidate.drive or not candidate.parts:

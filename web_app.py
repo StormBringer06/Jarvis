@@ -20,6 +20,7 @@ from editing import review_edit
 import memory
 from sessions import ChatSession
 from tools import WORKSPACE
+from project_selection import requests_new_project
 from web_tools import normalise_url, normalise_search_query, requested_search_queries, requested_urls
 
 STATIC = Path(__file__).with_name("ui")
@@ -45,7 +46,10 @@ class Job:
         self.events = []
         self.root = None
         self.project_id = None
+        self.project = None
+        self.roots = frozenset()
         self.bound = False
+        self.project_created = False
         self.urls = frozenset(normalise_url(url) for url in requested_urls(task))
         self.search_queries = frozenset(requested_search_queries(task))
 
@@ -53,16 +57,25 @@ class Job:
         if self.bound:
             raise ValueError("A task's project scope cannot be rebound")
         self.bound = True
+        self.project = project
         self.project_id = project["id"] if project else None
         self.root = str(Path(project["root_path"]).resolve()) if project else None
+        self.roots = frozenset(
+            [self.root] + [str(Path(item["path"]).resolve()) for item in project.get("resources", [])]
+        ) if project else frozenset()
 
     def can_request(self, effect, root=None, *, url=None, query=None):
-        if self.cancelled or effect not in READ_EFFECTS or not self.bound:
+        if self.cancelled or not self.bound:
+            return False
+        if effect == Effect.PROJECT_CREATE:
+            return not self.project_created and requests_new_project(self.task)
+        if effect not in READ_EFFECTS:
             return False
         if effect in {Effect.PROJECT_READ, Effect.MCP_GIT_READ}:
-            return bool(root and self.root and str(Path(root).resolve()).casefold() == self.root.casefold())
+            return bool(root and any(str(Path(root).resolve()).casefold() == item.casefold()
+                                      for item in self.roots))
         if effect == Effect.WORKSPACE_READ:
-            return self.root is None
+            return self.root is None and not requests_new_project(self.task)
         if effect == Effect.NETWORK:
             try:
                 return bool(self.urls) if url is None else normalise_url(url) in self.urls
@@ -111,26 +124,59 @@ class Job:
             return False
         if not self.can_request(effect, root, url=url, query=query):
             return False
+        project_name = (operation.removeprefix("request_new_project: ")
+                        if effect == Effect.PROJECT_CREATE and isinstance(operation, str) else None)
+        if effect == Effect.PROJECT_CREATE:
+            if not isinstance(project_name, str):
+                return False
+            try:
+                project_name = memory.validate_project_name(project_name)
+            except ValueError:
+                return False
         scope = (normalise_url(url) if effect == Effect.NETWORK and url is not None else
                  normalise_search_query(query) if effect == Effect.WEB_SEARCH and query is not None else
-                 str(WORKSPACE.resolve()) if effect == Effect.WORKSPACE_READ else self.root)
+                 f"New project: {project_name.strip()}" if effect == Effect.PROJECT_CREATE else
+                 str(WORKSPACE.resolve()) if effect == Effect.WORKSPACE_READ else
+                 str(Path(root).resolve()) if effect in {Effect.PROJECT_READ, Effect.MCP_GIT_READ} and root
+                 else self.root)
         if scope is None:
             return False
         key = (effect, scope)
         if key not in self.decisions:
             titles = {Effect.PROJECT_READ: "Allow project file access?", Effect.MCP_GIT_READ: "Allow Git inspection?",
                       Effect.WORKSPACE_READ: "Allow workspace file access?", Effect.NETWORK: "Allow this web page to be read?",
-                      Effect.WEB_SEARCH: "Allow public web search?"}
+                      Effect.WEB_SEARCH: "Allow public web search?",
+                      Effect.PROJECT_CREATE: "Create a new project?"}
             descriptions = {
                 Effect.PROJECT_READ: "Read supported files within this project for the current task. This does not authorise changes.",
                 Effect.MCP_GIT_READ: "Start the reviewed local Git server to read status, diffs and recent commits. No Git writes or remote operations.",
                 Effect.WORKSPACE_READ: "Read supported text files and spreadsheets in Jarvis's general workspace for the current task.",
                 Effect.NETWORK: "Retrieve this exact public HTTPS URL for the current task. No authentication or form submission.",
                 Effect.WEB_SEARCH: "Search the public web for this exact query for the current task. Result pages will not be opened automatically.",
+                Effect.PROJECT_CREATE: "Create a named child folder after you choose its parent folder in the native folder picker.",
             }
             self.decisions[key] = self.ask(effect, scope, titles[effect],
                 descriptions[effect] + (f"\nRequested operation: {operation}" if operation else ""))
         return self.decisions[key] and not self.cancelled
+
+    def create_project(self, name, description):
+        if self.cancelled or self.project_created or not requests_new_project(self.task):
+            raise ValueError("This task cannot create another project")
+        from windows_dialogs import choose_directory
+        parent = choose_directory("Choose a parent folder for the new project")
+        if parent is None:
+            raise ValueError("Parent-folder selection was cancelled; no project was created")
+        with self.condition:
+            if self.cancelled:
+                raise ValueError("Task was cancelled before project creation")
+            project = memory.create_project_folder(name, description, parent)
+            project["resources"] = memory.list_project_resources(project["id"])
+            self.project_created = True
+            self.project = project
+            self.project_id = project["id"]
+            self.root = str(Path(project["root_path"]).resolve())
+            self.roots = frozenset([self.root])
+        return project
 
     def decide(self, request_id, approved):
         with self.condition:
@@ -166,7 +212,7 @@ class Application:
         self.lock = threading.RLock()
         self.jobs = {}
         self.active = None
-        self.session_id = memory.create_session("Web chat", mode="general")
+        self.session_id = memory.create_session("Web chat", mode="auto")
 
     @staticmethod
     def local_model():
@@ -177,10 +223,31 @@ class Application:
         if self.active and self.active.status not in {"completed", "failed", "cancelled"}:
             raise ValueError("Finish or stop the current task before changing chats or projects")
 
+    def active_project(self, session):
+        if session["selection_mode"] == "project":
+            project_id = session["project_id"]
+        elif session["selection_mode"] == "auto":
+            project_id = memory.last_session_project_id(self.session_id) or memory.recent_project_id()
+        else:
+            project_id = None
+        project = memory.get_project(project_id) if project_id else None
+        if project is not None:
+            project["resources"] = memory.list_project_resources(project["id"])
+        return project
+
+    def _check_scope(self, expected_scope):
+        session = memory.get_session(self.session_id)
+        expected = {"id": self.session_id, "mode": session["selection_mode"],
+                    "project_id": session["project_id"]}
+        if expected_scope is not None and expected_scope != expected:
+            raise ValueError("The chat or project changed in another tab. Refresh before continuing.")
+        return session
+
     def state(self):
         with self.lock:
             session = memory.get_session(self.session_id)
-            project_id = session["project_id"] if session["selection_mode"] == "project" else None
+            project = self.active_project(session)
+            project_id = project["id"] if project else None
             with memory.connect() as conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute("""SELECT r.task, r.result, r.status, r.verification, r.tool_calls, r.model_calls
@@ -188,26 +255,18 @@ class Application:
                     WHERE t.session_id=? AND (t.project_id IS ? OR ?='auto') ORDER BY t.sequence DESC LIMIT 100""",
                     (self.session_id, project_id, session["selection_mode"])).fetchall()
             return dict(session=session, sessions=memory.list_sessions(), projects=memory.list_projects(),
+                        active_project=project,
                         history=[{**dict(row), "result": display_text(row["result"])} for row in reversed(rows)],
                         active_job=self.active.id if self.active else None)
 
     def start(self, task, options, expected_scope=None):
         if not isinstance(task, str) or not task.strip() or len(task) > 6000:
             raise ValueError("Write a message of 1 to 6000 characters")
-        if not isinstance(options, dict) or set(options) - {"workbook", "sheet", "cell_range", "git_view"}:
-            raise ValueError("Unknown task options")
-        if any(not isinstance(value, str) or len(value) > 512 for value in options.values()):
-            raise ValueError("Invalid task option")
-        if options.get("git_view") and options["git_view"] not in {"status", "diff", "staged", "log", "overview"}:
-            raise ValueError("Unknown Git view")
-        if options.get("git_view") and any(options.get(key) for key in ("workbook", "sheet", "cell_range")):
-            raise ValueError("Choose Git inspection or workbook inspection for one task")
+        if options != {}:
+            raise ValueError("Task details are inferred from the message")
         with self.lock:
             self.idle()
-            selected = memory.get_session(self.session_id)
-            if expected_scope is not None and expected_scope != {
-                    "id": self.session_id, "mode": selected["selection_mode"], "project_id": selected["project_id"]}:
-                raise ValueError("The chat or project changed in another tab. Refresh before sending this message.")
+            self._check_scope(expected_scope)
             # Keep only the latest job; an expired ID never approves a future task.
             self.jobs = {}
             job = Job(self.session_id, task, options)
@@ -219,11 +278,46 @@ class Application:
             threading.Thread(target=self.work, args=(job,), daemon=True).start()
             return job.snapshot()
 
+    def pick_project_folder(self, expected_scope=None):
+        from windows_dialogs import choose_directory
+        with self.lock:
+            self.idle()
+            self._check_scope(expected_scope)
+            return {"path": choose_directory("Choose an existing project folder")}
+
+    def add_resources(self, kind, expected_scope=None):
+        from windows_dialogs import choose_directory, choose_files
+        with self.lock:
+            self.idle()
+            session = self._check_scope(expected_scope)
+            project = self.active_project(session)
+            if project is None:
+                raise ValueError("Choose a project or add a project before attaching resources")
+            if kind == "files":
+                paths = choose_files("Choose files to attach to this project")
+            elif kind == "folder":
+                folder = choose_directory("Choose a folder to attach to this project")
+                paths = [folder] if folder else []
+            else:
+                raise ValueError("Choose files or one folder")
+            if paths:
+                memory.add_project_resources(project["id"], paths)
+            return self.state()
+
+    def remove_resource(self, resource_id, expected_scope=None):
+        with self.lock:
+            self.idle()
+            session = self._check_scope(expected_scope)
+            project = self.active_project(session)
+            if project is None:
+                raise ValueError("No project is active in this chat")
+            memory.remove_project_resource(project["id"], resource_id)
+            return self.state()
+
     def work(self, job):
         try:
             session = ChatSession(self.model_factory(), job.session_id, workspace_read=False)
-            options = dict(job.options)
-            options["capability"] = "inspect_git" if options.get("git_view") else "auto" if arithmetic_expression(job.task) else "general"
+            options = {"capability": "auto" if arithmetic_expression(job.task) else "general"}
             result = session.run_turn(job.task, permission_gate=job, **options)
             # Writes are host actions: fresh review, exact diff, separate human decision.
             proposals = list(dict.fromkeys(r.artifact["proposal_id"] for r in result.receipts
@@ -261,7 +355,7 @@ class Application:
         with self.lock:
             self.idle()
             if action == "new":
-                self.session_id = memory.create_session("Web chat", mode="general")
+                self.session_id = memory.create_session("Web chat", mode="auto")
             elif action == "resume":
                 if memory.get_session(data.get("session_id")) is None:
                     raise ValueError("Unknown chat")
@@ -271,7 +365,10 @@ class Application:
             elif action == "register":
                 if not all(isinstance(data.get(key), str) for key in ("name", "path")):
                     raise ValueError("Supply a project name and existing folder")
-                memory.register_project(data["name"], "Added through the local web app", data["path"])
+                self._check_scope(data.get("scope"))
+                project_id = memory.register_project(data["name"], "Added through the local web app", data["path"])
+                from memory import select_session_project
+                select_session_project(self.session_id, "project", project_id)
             else:
                 raise ValueError("Unknown action")
             self.active = None
@@ -376,6 +473,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(data.get("scope"), dict):
                     raise ValueError("Refresh the chat before sending a message")
                 return self.send(202, self.server.app.start(data.get("task"), data.get("options", {}), data["scope"]))
+            if path == "/api/pick-project-folder":
+                return self.send(200, self.server.app.pick_project_folder(data.get("scope")))
+            if path == "/api/add-resources":
+                return self.send(200, self.server.app.add_resources(data.get("kind"), data.get("scope")))
+            if path == "/api/remove-resource":
+                resource_id = data.get("resource_id")
+                if type(resource_id) is not int or resource_id < 1:
+                    raise ValueError("Choose a valid project resource")
+                return self.send(200, self.server.app.remove_resource(resource_id, data.get("scope")))
             if path in {"/api/new", "/api/resume", "/api/scope", "/api/register"}:
                 return self.send(200, self.server.app.change(path.removeprefix("/api/"), data))
             match = re.fullmatch(r"/api/tasks/([^/]+)/(decision|cancel)", path)

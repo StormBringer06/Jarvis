@@ -1,6 +1,7 @@
 /* Host requests own every approval. Model text is rendered as plain text. */
 const $ = selector => document.querySelector(selector);
 let state, activeJob = null, pendingId = null, polling = false, busy = false;
+let selectedProjectPath = null;
 
 async function api(path, body) {
   const response = await fetch(path, body === undefined ? {} : {
@@ -13,7 +14,8 @@ async function api(path, body) {
 function error(message = '') { $('#error').textContent = message; $('#error').hidden = !message; }
 function controls(working) {
   busy = working;
-  for (const id of ['send', 'message', 'scope', 'chats', 'new-chat', 'add-project', 'workbook', 'sheet', 'cell-range', 'git-view']) $('#' + id).disabled = working;
+  for (const id of ['send', 'message', 'scope', 'chats', 'new-chat', 'add-project', 'add-files', 'add-folder', 'choose-project-folder', 'project-name']) $('#' + id).disabled = working;
+  for (const button of $('#project-resources').querySelectorAll('button')) button.disabled = working;
   $('#activity').hidden = !working;
 }
 function option(value, text) { const item = document.createElement('option'); item.value = value; item.textContent = text; return item; }
@@ -28,17 +30,30 @@ function message(speaker, text, metadata) {
 function render() {
   $('#chats').replaceChildren(...state.sessions.map(s => option(s.id, s.title + ' · ' + s.created_at.slice(0, 10))));
   $('#chats').value = state.session.id;
-  $('#scope').replaceChildren(option('general', 'General'), option('auto', 'Choose from my message'),
+  $('#scope').replaceChildren(option('auto', 'Infer from my request'), option('general', 'General'),
     ...state.projects.map(p => option('project:' + p.name, p.name)));
-  const project = state.projects.find(p => p.id === state.session.project_id);
+  const project = state.active_project;
   $('#scope').value = state.session.selection_mode === 'project' ? 'project:' + project?.name : state.session.selection_mode;
   $('#heading').textContent = project ? 'Working with ' + project.name : 'A little help with anything.';
-  $('#scope-description').textContent = project ? project.root_path : 'Ask a question or choose a project to work with its files.';
+  $('#scope-description').textContent = project ? 'Project context is inferred for this chat. Select another project to pin it.' : 'Jarvis infers when project files are relevant. Choose a project to pin this chat.';
+  $('#project-resources-panel').hidden = !project;
+  $('#project-root').textContent = project ? project.root_path : '';
+  $('#project-resources').replaceChildren(...(project?.resources || []).map(resource => {
+    const item = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = (resource.kind === 'folder' ? 'Folder · ' : 'File · ') + resource.path;
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.textContent = '×'; remove.setAttribute('aria-label', 'Remove ' + resource.path);
+    remove.addEventListener('click', () => removeResource(resource.id));
+    item.append(label, remove);
+    return item;
+  }));
+  $('#add-files').disabled = $('#add-folder').disabled = busy || !project;
   $('#messages').replaceChildren();
   if (!state.history.length) {
     const welcome = document.createElement('div'); welcome.className = 'welcome';
     const title = document.createElement('h2'); title.textContent = 'What shall we work on?';
-    const text = document.createElement('p'); text.textContent = 'Ask naturally. Choose a project when you want to work with its files. I’ll ask for permission when I need access.';
+    const text = document.createElement('p'); text.textContent = 'Ask naturally. Jarvis infers the relevant project from your request and recent work, and asks before accessing files.';
     const suggestions = document.createElement('div'); suggestions.className = 'suggestions';
     for (const prompt of ['Help me plan my week', 'Calculate (125 * 48) + 375', ...(project ? ['Show git status'] : [])]) {
       const button = document.createElement('button'); button.textContent = prompt;
@@ -52,6 +67,9 @@ function render() {
   }
 }
 async function refresh() { state = await api('/api/state'); render(); }
+function scopeData() {
+  return {id: state.session.id, mode: state.session.selection_mode, project_id: state.session.project_id};
+}
 function closePermission() { if ($('#permission').open) $('#permission').close(); pendingId = null; }
 function showPermission(request) {
   if (pendingId === request.id) return;
@@ -96,15 +114,10 @@ $('#composer').addEventListener('submit', async event => {
   event.preventDefault(); if (busy) return;
   const task = $('#message').value.trim(); if (!task) return;
   error();
-  const options = {};
-  for (const [key, id] of Object.entries({workbook: 'workbook', sheet: 'sheet', cell_range: 'cell-range', git_view: 'git-view'})) {
-    if ($('#' + id).value.trim()) options[key] = $('#' + id).value.trim();
-  }
   controls(true);
   try {
-    const job = await api('/api/tasks', {task, options, scope: {id: state.session.id, mode: state.session.selection_mode, project_id: state.session.project_id}});
+    const job = await api('/api/tasks', {task, options: {}, scope: scopeData()});
     $('.welcome')?.remove(); message('You', task); $('#message').value = '';
-    for (const id of ['workbook', 'sheet', 'cell-range', 'git-view']) $('#' + id).value = '';
     activeJob = job.id; poll();
   } catch (err) { controls(false); error(err.message); }
 });
@@ -114,12 +127,36 @@ async function change(path, data) { error(); try { state = await api(path, data)
 $('#new-chat').addEventListener('click', () => change('/api/new', {}));
 $('#chats').addEventListener('change', event => change('/api/resume', {session_id: event.target.value}));
 $('#scope').addEventListener('change', event => { const value = event.target.value; change('/api/scope', {mode: value.startsWith('project:') ? 'project' : value, project: value.startsWith('project:') ? value.slice(8) : null}); });
-$('#details-toggle').addEventListener('click', () => { $('#task-details').hidden = !$('#task-details').hidden; $('#details-toggle').setAttribute('aria-expanded', String(!$('#task-details').hidden)); });
 $('#add-project').addEventListener('click', () => { $('#project-error').textContent = ''; $('#project-dialog').showModal(); });
 $('#project-cancel').addEventListener('click', () => $('#project-dialog').close());
 $('#project-form').addEventListener('submit', async event => {
   event.preventDefault();
-  try { state = await api('/api/register', {name: $('#project-name').value.trim(), path: $('#project-path').value.trim()}); $('#project-dialog').close(); render(); }
+  if (!selectedProjectPath) { $('#project-error').textContent = 'Choose a folder first.'; return; }
+  try { state = await api('/api/register', {name: $('#project-name').value.trim(), path: selectedProjectPath, scope: scopeData()}); $('#project-dialog').close(); selectedProjectPath = null; render(); }
   catch (err) { $('#project-error').textContent = err.message; }
 });
+$('#project-dialog').addEventListener('close', () => { selectedProjectPath = null; $('#chosen-project-folder').textContent = 'No folder selected'; });
+$('#choose-project-folder').addEventListener('click', async () => {
+  $('#project-error').textContent = '';
+  try {
+    const result = await api('/api/pick-project-folder', {scope: scopeData()});
+    if (result.path) { selectedProjectPath = result.path; $('#chosen-project-folder').textContent = result.path; }
+  } catch (err) { $('#project-error').textContent = err.message; }
+});
+async function addResources(kind) {
+  if (busy) return;
+  error(); controls(true);
+  try { state = await api('/api/add-resources', {kind, scope: scopeData()}); render(); }
+  catch (err) { error(err.message); await refresh(); }
+  finally { controls(false); }
+}
+async function removeResource(resourceId) {
+  if (busy) return;
+  error(); controls(true);
+  try { state = await api('/api/remove-resource', {resource_id: resourceId, scope: scopeData()}); render(); }
+  catch (err) { error(err.message); await refresh(); }
+  finally { controls(false); }
+}
+$('#add-files').addEventListener('click', () => addResources('files'));
+$('#add-folder').addEventListener('click', () => addResources('folder'));
 (async () => { try { await refresh(); if (state.active_job) { activeJob = state.active_job; poll(); } } catch (err) { error(err.message); } })();

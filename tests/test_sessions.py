@@ -123,17 +123,27 @@ class SessionTests(unittest.TestCase):
         self.assertIsNone(runner.call_args.kwargs["project"])
         self.assertEqual(runner.call_args.kwargs["conversation"], [])
 
+    def test_auto_mode_reuses_recent_project_for_file_tasks_in_a_new_chat(self):
+        first = ChatSession(self.model)
+        with patch("sessions.run_task", return_value=self.reply()):
+            first.run_turn("Inspect Alpha")
+        second = ChatSession(self.model)
+        with patch("sessions.run_task", return_value=self.reply()) as runner:
+            second.run_turn("Read notes.txt")
+        self.assertEqual(runner.call_args.kwargs["project"]["id"], self.alpha)
+
     def test_auto_mode_ambiguity_executes_nothing(self):
         session = ChatSession(self.model)
         with patch("sessions.run_task") as runner, self.assertRaisesRegex(ValueError, "Multiple"):
             session.run_turn("Compare Alpha and Beta")
         runner.assert_not_called()
 
-    def test_pinned_scope_conflict_requires_a_real_project_switch(self):
+    def test_pinned_chat_switches_projects_when_the_request_names_one(self):
         session = ChatSession(self.model, mode="project", project_id=self.alpha)
-        with patch("sessions.run_task") as runner, self.assertRaisesRegex(ValueError, "pinned"):
+        with patch("sessions.run_task", return_value=self.reply()) as runner:
             session.run_turn("Inspect Beta")
-        runner.assert_not_called()
+        self.assertEqual(runner.call_args.kwargs["project"]["id"], self.beta)
+        self.assertEqual(memory.get_session(session.session_id)["project_id"], self.beta)
 
     def test_commands_are_host_actions_and_not_model_prompts(self):
         session = ChatSession(self.model)

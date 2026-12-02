@@ -4,8 +4,9 @@ Jarvis is one local assistant with many capabilities. LangGraph coordinates task
 Ollama serves a shared local model, Python executes tools, and SQLite stores local
 project metadata and audit records. No paid model API is required.
 
-For normal use, the temporary [local chat web app](web-app.md) provides project
-selection, conversations and permission pop-ups. Double-click the `Jarvis` shortcut;
+For normal use, the temporary [local chat web app](web-app.md) provides inferred
+project context, native file/folder pickers, conversations and permission pop-ups.
+Double-click the `Jarvis` shortcut;
 the terminal CLI remains available for testing and advanced maintenance.
 
 Natural web chat uses [semantic tool selection](semantic-agent.md): the model
@@ -35,7 +36,9 @@ for semantic selection and the explicit CLI workflow.
 and public search with exact per-task query grants. Search-result URLs are never
 opened automatically.
 `sessions.py` owns persistent chat and next-task grants; `project_selection.py`
-shares deterministic selection between chat and single-task execution.
+separates automatic conversational project inference from file authorisation.
+`memory.py` stores persistent project resource scopes as distinct files/folders;
+each selected scope still receives its own task-bound read decision.
 `editing.py` owns immutable edit proposals, review tokens, backups and replacement;
 `edit_tools.py` exposes proposal preparation, while `edit_actions.py` contains
 human-only review/approval/rollback operations.
@@ -87,22 +90,27 @@ permissions. Both advertised tools and actual dispatch are checked against polic
 Project tools additionally constrain paths, extensions, file sizes, and linked
 paths. These are application-level controls, not a hardened OS sandbox.
 
-Project selection and permission are distinct. Automatic selection currently
-recognises unambiguous registered project names. Multiple matches require explicit
-selection; an active project does not override unrelated tasks. Description-based
-LLM routing from `router.py` remains experimental and is not used to grant access.
+Project context and permission are distinct. Automatic chats use a named project,
+the most recently used project for file-oriented follow-ups, or the sole registered
+project when the request makes its file context clear. General questions stay
+unscoped; ambiguous file tasks ask the user to identify a project. Naming another
+project switches context mid-chat. `router.py` remains experimental and is not
+used to grant access.
 
-`--allow-project-read` grants reads only in the selected root for a single task.
+`--allow-project-read` grants reads only in the selected project root and its
+explicitly attached resource roots for a single task.
 In chat, next-task grants expire after the turn and are cleared on switching or
 resuming; conversation persistence never restores permission.
 General workspace `.txt` and `.xlsx` reads are available without a project and can be disabled
 with `--no-workspace-read`. Workspace files are not exposed when a project is
 selected. Web page reads require `--allow-web` and exact user-supplied URLs; web search
 requires approval for the exact query. Search results do not grant page access.
-Project selection grants no network access. Generic writes, shell commands and external
-submissions remain denied. Exact text-file edits can be proposed under a project
-read grant and applied only by the separate human host approval workflow. No
-model tool can approve/apply, and no unrestricted file-write grant is introduced.
+Project selection grants no network access. The web app can request creation of a
+named project; the user must approve and choose its parent folder before Jarvis
+creates a child folder. New workbooks and edits are proposals under a project-read
+grant, then require separate human host review and approval. Generic writes,
+shell commands and external submissions remain denied. No model tool can
+approve/apply, and no unrestricted file-write grant is introduced.
 Local Git MCP reads additionally require `--allow-mcp-git` for the same selected
 root. This does not grant general command or network execution. In chat, both
 the Git grant and project read grant expire after the next task.
@@ -144,7 +152,7 @@ The CLI appends local audit logs; regression tests use temporary databases.
    See [spreadsheet usage and limits](spreadsheets.md). Reviewed writes now cover
    [custom tables, cell updates, formulas and formatting](spreadsheet-editing.md).
    A calculation engine and broader Excel feature coverage remain future work.
-   2. Public HTTPS retrieval, URL-based summaries and query-scoped public search are
+2. Public HTTPS retrieval, URL-based summaries and query-scoped public search are
    implemented. See [web usage and limits](web.md). JavaScript and authenticated
    browsing remain future integrations; public reads are separate from external writes.
 3. A local Git MCP adapter is implemented behind the same registry, with a pinned
@@ -154,7 +162,7 @@ The CLI appends local audit logs; regression tests use temporary databases.
    Additional servers require their own reviewed profiles and effect decisions.
 4. Task-bound text-edit approvals, complete diffs, original-byte backups, stale
    checks and separately approved rollback are implemented; see [editing usage](editing.md).
-   New files, workbook features beyond the bounded editing profile,
+   New non-workbook files, workbook features beyond the bounded editing profile,
    test/command execution and other side effects
    require their own reviewed capabilities and verification.
 5. Session IDs, resumable terminal chat, scoped turn history and project-management
