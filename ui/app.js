@@ -17,14 +17,34 @@ function controls(working) {
   for (const id of ['send', 'message', 'scope', 'chats', 'new-chat', 'delete-chat', 'delete-project', 'add-project', 'add-files', 'add-folder', 'choose-project-folder', 'project-name']) $('#' + id).disabled = working;
   for (const button of $('#project-resources').querySelectorAll('button')) button.disabled = working;
   $('#activity').hidden = !working;
+  $('#activity-log').hidden = !working;
+  for (const button of document.querySelectorAll('[data-file-action]')) button.disabled = working;
 }
 function option(value, text) { const item = document.createElement('option'); item.value = value; item.textContent = text; return item; }
-function message(speaker, text, metadata) {
+function message(speaker, text, metadata, files = []) {
   const item = document.createElement('article'); item.className = 'message ' + (speaker === 'You' ? 'user' : 'assistant');
   const label = document.createElement('div'); label.className = 'speaker'; label.textContent = speaker;
   const body = document.createElement('div'); body.className = 'body'; body.textContent = text;
   item.append(label, body);
   if (metadata) { const detail = document.createElement('div'); detail.className = 'metadata'; detail.textContent = metadata; item.append(detail); }
+  for (const file of files) {
+    const card = document.createElement('div'); card.className = 'file-result';
+    const name = document.createElement('strong'); name.textContent = file.filename;
+    card.append(name);
+    for (const action of (file.can_open_file ? ['file', 'folder'] : ['folder'])) {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary';
+      button.textContent = action === 'file' ? 'Open file' : 'Open folder'; button.dataset.fileAction = action;
+      button.disabled = busy;
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        try { await api('/api/open-result', {proposal_id: file.proposal_id, action, scope: scopeData()}); }
+        catch (err) { error(err.message); }
+        finally { button.disabled = busy; }
+      });
+      card.append(button);
+    }
+    item.append(card);
+  }
   $('#messages').append(item);
 }
 function render() {
@@ -64,7 +84,7 @@ function render() {
   }
   for (const turn of state.history) {
     message('You', turn.task);
-    message('Jarvis', turn.result, turn.status.replaceAll('_', ' ') + ' · ' + turn.verification.replaceAll('_', ' ') + ' · ' + turn.tool_calls + ' tool calls');
+    message('Jarvis', turn.result, turn.status.replaceAll('_', ' ') + ' · ' + turn.verification.replaceAll('_', ' ') + ' · ' + turn.tool_calls + ' tool calls', turn.files || []);
   }
 }
 async function refresh() { state = await api('/api/state'); render(); }
@@ -96,7 +116,10 @@ async function poll() {
       $('#message').focus();
     } else {
       controls(true);
-      $('#activity-text').textContent = job.cancelled ? 'Stopping at the next safe boundary…' : job.pending ? 'Waiting for your permission…' : 'Jarvis is working…';
+      $('#activity-text').textContent = job.cancelled ? 'Stopping at the next safe boundary…' : job.pending ? 'Waiting for your permission…' : job.activity?.at(-1)?.message || 'Jarvis is working…';
+      $('#activity-log').replaceChildren(...(job.activity || []).slice(-8).map(step => {
+        const item = document.createElement('li'); item.textContent = step.message; return item;
+      }));
       if (job.pending && !job.cancelled) showPermission(job.pending); else closePermission();
     }
   } catch (err) { error(err.message + ' Reopen the page to reconnect.'); }
@@ -116,6 +139,7 @@ $('#composer').addEventListener('submit', async event => {
   const task = $('#message').value.trim(); if (!task) return;
   error();
   controls(true);
+  $('#activity-log').replaceChildren();
   try {
     const job = await api('/api/tasks', {task, options: {}, scope: scopeData()});
     $('.welcome')?.remove(); message('You', task); $('#message').value = '';

@@ -95,6 +95,10 @@ tables, cell updates, formulas and formatting after a separate complete review.
 File changes and new XLSX workbooks get a separate **Apply this exact file
 change?** pop-up with the complete diff, target, hashes and checks. New workbook
 approval uses a no-overwrite create operation and verifies the written bytes.
+New text, Markdown and CSV files use the same complete review and no-overwrite
+creation flow. Successful writes offer persistent **Open file** and **Open folder**
+buttons; only approved, unchanged results in the current chat can be opened.
+Source-code files offer folder opening only. See [file creation](file-creation.md).
 Approval invokes the existing host
 workflow with a fresh review token, stale-file checks and retained original
 bytes. The token is handled internally. Approving reads never approves a write;
@@ -108,6 +112,11 @@ instantly interrupt a model/tool already running. Chat/project switching is
 blocked until the task finishes. Stale pages cannot submit against a silently
 changed project. The same coordinator invocation continues after approval,
 preserving budgets and receipts instead of repeating earlier calls.
+
+The activity area shows actual host stages: considering the request, reading,
+preparing, waiting for permission and saving. Recent progress is held in memory
+and contains no private reasoning. Tool and edit receipts remain the durable
+audit evidence.
 
 ## Local execution and limits
 

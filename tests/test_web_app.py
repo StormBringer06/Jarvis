@@ -194,6 +194,88 @@ class WebAppTests(unittest.TestCase):
             self.assertNotEqual(result["result"]["status"], "failed")
             self.assertIn("Permission denied", result["result"]["text"])
 
+    def test_attached_notes_to_reviewed_report_with_file_buttons_and_progress(self):
+        self.project()
+        with tempfile.TemporaryDirectory() as external:
+            path = Path(external) / "meeting.txt"
+            path.write_text("Launch date: 14 March. Owner: Priya.", encoding="utf-8")
+            resource = memory.add_project_resources(self.project_id, [path])[0]
+            calls = []
+            def decide(messages):
+                calls.append(messages)
+                if len(calls) == 1:
+                    return AIMessage(content="", tool_calls=[dict(name=f"attached_{resource['id']}_read_project_file",
+                        args={"relative_path": path.name}, id="notes")])
+                self.assertIn("14 March", messages[-1].content)
+                return AIMessage(content="", tool_calls=[dict(name="propose_new_text_file", args={
+                    "relative_path": "report.md", "content": "# Launch report\n\nOwner: Priya. Launch: 14 March.\n\nSource: meeting.txt\n"}, id="report")])
+            self.model.invoke.side_effect = decide
+            job = self.start("Read the attached meeting notes and create report.md in this project")
+            read = self.pending(job, "project_read")
+            self.assertEqual(read["scope"], str(path))
+            self.assertEqual(job.snapshot()["activity"][-1]["stage"], "waiting")
+            job.decide(read["id"], True)
+            project_read = self.pending(job, "project_read")
+            job.decide(project_read["id"], True)
+            write = self.pending(job, "file_write")
+            self.assertIn("+Owner: Priya. Launch: 14 March.", write["detail"])
+            self.assertFalse((self.root / "report.md").exists())
+            self.assertFalse(any(turn["files"] for turn in self.app.state()["history"]))
+            job.decide(write["id"], True)
+            result = self.finish(job)
+            self.assertEqual(result["result"]["status"], "completed")
+            self.assertIn("14 March", (self.root / "report.md").read_text())
+            stages = [item["stage"] for item in result["activity"]]
+            for stage in ("thinking", "reading", "preparing", "waiting", "saving", "completed"):
+                self.assertIn(stage, stages)
+            state = self.app.state()
+            files = [file for turn in state["history"] for file in turn["files"]]
+            self.assertEqual([file["filename"] for file in files], ["report.md"])
+            scope = {"id": state["session"]["id"], "mode": state["session"]["selection_mode"],
+                     "project_id": state["session"]["project_id"]}
+            with patch("file_results.os.startfile") as start:
+                self.app.open_file_result(files[0]["proposal_id"], "file", scope)
+                start.assert_called_once_with(str(self.root / "report.md"), "open")
+                with self.assertRaises(ValueError):
+                    self.app.open_file_result(files[0]["proposal_id"], "file", {**scope, "id": "stale"})
+
+    def test_declined_new_text_file_has_no_result_button(self):
+        self.project()
+        self.model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="propose_new_text_file",
+            args={"relative_path": "declined.txt", "content": "Do not save"}, id="decline")])]
+        job = self.start("Save declined.txt in this project")
+        read = self.pending(job, "project_read")
+        job.decide(read["id"], True)
+        write = self.pending(job, "file_write")
+        job.decide(write["id"], False)
+        self.finish(job)
+        self.assertFalse((self.root / "declined.txt").exists())
+        self.assertFalse(any(turn["files"] for turn in self.app.state()["history"]))
+
+    def test_public_page_evidence_can_be_saved_as_a_reviewed_report(self):
+        self.project()
+        url = "https://www.example.com/launch"
+        page = dict(final_url=url, title="Launch notice", retrieved_at="2026-12-02T12:00:00Z",
+                    lines=["The launch is scheduled for 14 March."], truncated=False, kind="web_page")
+        def prepare(messages):
+            self.assertIn("14 March", messages[-1].content)
+            return AIMessage(content="", tool_calls=[dict(name="propose_new_text_file", args={
+                "relative_path": "web-report.md", "content": f"# Launch\n\nLaunch: 14 March.\n\nSource: {url}\n"}, id="web-report")])
+        self.model.invoke.side_effect = prepare
+        with patch("web_tools.fetch_page", return_value=page) as fetch:
+            job = self.start(f"Summarise {url} and save web-report.md in this project")
+            network = self.pending(job, "network")
+            fetch.assert_not_called()
+            job.decide(network["id"], True)
+            read = self.pending(job, "project_read")
+            job.decide(read["id"], True)
+            write = self.pending(job, "file_write")
+            self.assertIn(url, write["detail"])
+            job.decide(write["id"], True)
+            result = self.finish(job)
+        self.assertEqual(result["result"]["status"], "completed")
+        self.assertIn(url, (self.root / "web-report.md").read_text())
+
     def test_deleting_project_preserves_files_and_chats(self):
         self.project()
         job = self.start("2 + 2")

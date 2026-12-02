@@ -71,6 +71,18 @@ class LocalModelTests(unittest.TestCase):
         response = model.generate_arguments([], selected)
         self.assertFalse(response.tool_calls)
 
+    def test_host_composition_metadata_enables_private_reasoning_without_exposing_it(self):
+        from unittest.mock import patch
+        model = LocalAgentModel(self.chat).bind_tools([change_fixture])
+        self.reply("tool", "change_fixture", text="")
+        selected = model.invoke([HumanMessage(content="Set the value to 7")])
+        self.chat.invoke.return_value = AIMessage(content='{"relative_path":"test.xlsx","value":7}',
+            additional_kwargs={"reasoning_content": "Private composition"})
+        with patch.object(change_fixture, "metadata", {"requires_composition": True}):
+            response = model.generate_arguments([], selected)
+        self.assertTrue(self.chat.bind.call_args.kwargs["reasoning"])
+        self.assertNotIn("reasoning_content", response.additional_kwargs)
+
     def test_selector_cannot_smuggle_arguments_into_dispatch(self):
         self.reply("tool", "discover_fixture", arguments={"untrusted": True})
         with self.assertRaises(ValueError):

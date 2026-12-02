@@ -19,6 +19,7 @@ pop-ups. Terminal commands remain available for development and testing.
 | Spreadsheets | Discover spreadsheet filenames and inspect XLSX worksheets, dimensions, cells, formulas and cached values. |
 | Reviewed workbook edits | Propose custom XLSX tables, cell updates, formulas, basic formatting and column widths. A simpler demonstration-table tool is also available. |
 | Reviewed text edits | Propose an exact replacement in an existing supported UTF-8 text/source file. |
+| Reviewed new text files | Create text notes, Markdown reports and CSV exports after a complete review, without overwriting existing files. |
 | Public web | Search the public web and read explicitly supplied public HTTPS pages after approval. |
 | Local Git | Read status, staged/unstaged diffs and recent commits through a restricted local MCP server. |
 | Projects and conversations | Infer project context, attach files/folders, create or delete projects, switch context, resume or delete saved chats. |
@@ -57,6 +58,8 @@ flowchart TB
     Apply -->|Original-byte backups and edit events| Database
     Coordinator -->|Runs and tool receipts| Database
     Host <-->|Projects and conversations| Database
+    Host -->|User clicks a saved result| Results[Verified file results and Windows opener]
+    Results -->|Recheck approved bytes| Files
 ```
 
 The model can request registered tools and prepare proposals. It cannot approve
@@ -74,6 +77,7 @@ approval and rollback operations over the same edit lifecycle.
 | `file_discovery.py`, `spreadsheet_tools.py` | Scoped filename discovery and read-only workbook inspection. |
 | `workbook_changes.py` | Bounded custom workbook plans and OOXML changes. |
 | `editing.py`, `edit_actions.py` | Stored proposals, complete reviews, approval tokens, backups, verified writes and rollback. |
+| `file_results.py` | Saved-result buttons and scoped, byte-checked Windows file/folder opening. |
 | `web_tools.py`, `mcp_adapter.py` | Restricted public-page retrieval and the reviewed local Git MCP profile. |
 | `memory.py` | SQLite projects, sessions, run records and tool events. |
 
@@ -127,6 +131,10 @@ inference stays local; approved web-page tools make their own network requests.
 5. Send the request and approve or deny any required access pop-up.
 6. For a file change, review the complete proposed change and separately approve
    the write. Preparing a proposal does not change the file.
+
+Task progress shows reading, preparation and permission steps as they happen.
+Successful writes get **Open file** and **Open folder** buttons in the chat.
+See [reviewed file creation and results](docs/file-creation.md).
 
 Example requests:
 
@@ -202,7 +210,7 @@ publish it through a tunnel or reverse proxy.
   advanced Excel features are unsupported. See the detailed editing profile.
 - Rollback exists through the explicit CLI review workflow; the temporary web
   UI does not yet have rollback controls.
-- Arbitrary shell execution, generic file creation/deletion, Git commits/pushes,
+- Arbitrary shell execution, file deletion, creation beyond text/Markdown/CSV/XLSX, Git commits/pushes,
   external submissions and authenticated browsing are not agent tools.
 - Tool calls and model calls have separate per-task budgets in the `Budget`
   dataclass in `capabilities.py`. Selection, argument generation and any fallback
@@ -225,6 +233,7 @@ With Ollama running, run the live model evaluations separately:
 .\.venv\Scripts\python.exe -m evaluations.semantic_agent
 .\.venv\Scripts\python.exe -m evaluations.workbook_conversation
 .\.venv\Scripts\python.exe -m evaluations.attached_resources
+.\.venv\Scripts\python.exe -m evaluations.file_report
 ```
 
 Run these **one at a time** to avoid queued inference requests timing out. The
@@ -256,6 +265,7 @@ shortcuts out of Git. See `.gitignore` and [the project workflow](AGENTS.md).
 - [Spreadsheet inspection](docs/spreadsheets.md)
 - [Reviewed workbook changes and supported limits](docs/spreadsheet-editing.md)
 - [Reviewed text edits and rollback](docs/editing.md)
+- [Reviewed file creation, progress and file buttons](docs/file-creation.md)
 - [Public web-page retrieval](docs/web.md)
 - [Local Git through MCP](docs/mcp.md)
 - [CLI conversations and project management](docs/chat.md)

@@ -49,6 +49,14 @@ file-review/rollback records remain available.
 `editing.py` owns immutable edit proposals, review tokens, backups and replacement;
 `edit_tools.py` exposes proposal preparation, while `edit_actions.py` contains
 human-only review/approval/rollback operations.
+New text, Markdown and CSV files reuse the no-overwrite creation lifecycle.
+`file_results.py` derives file buttons from successful host write receipts,
+binds launch actions to the current conversation and checks approved bytes.
+Host progress callbacks report coordinator, tool and approval stages without
+exposing private model reasoning or resetting budgets.
+The registry supports trusted evidence prerequisites as well as permission
+checks. Named attached inputs must be read before a new text-file proposal is
+advertised or dispatched, and the tool catalogue refreshes as evidence arrives.
 `mcp_adapter.py` owns the reviewed local Git MCP profile; `mcp_config.json`
 selects its read-only tools and limits without accepting arbitrary commands.
 `source_workflow.py` retains the earlier prototype and reusable source explanation
@@ -130,7 +138,7 @@ resolved project and user-supplied URLs. Read decisions last only for one task.
 File changes require their own host diff review and approval. The same task
 continues after approval, preserving budgets and receipts.
 
-Per task: at most five dispatched tool calls and six model calls, sequentially.
+Per task: at most 20 dispatched tool calls and six model calls, sequentially.
 An oversized tool batch executes nothing. Rejected calls receive error receipts
 without consuming dispatched-call counts. Model failures do not erase receipts.
 
@@ -170,7 +178,8 @@ The CLI appends local audit logs; regression tests use temporary databases.
    Additional servers require their own reviewed profiles and effect decisions.
 4. Task-bound text-edit approvals, complete diffs, original-byte backups, stale
    checks and separately approved rollback are implemented; see [editing usage](editing.md).
-   New non-workbook files, workbook features beyond the bounded editing profile,
+   Reviewed TXT/Markdown/CSV creation and visible file results are implemented;
+   see [file creation](file-creation.md). Other new file formats, workbook features beyond the bounded editing profile,
    test/command execution and other side effects
    require their own reviewed capabilities and verification.
 5. Session IDs, resumable terminal chat, scoped turn history and project-management

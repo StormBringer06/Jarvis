@@ -22,10 +22,12 @@ def perform_edit_action(action, proposal_id, project_id, session_id=None, token=
                              if "worksheet" in data else "")
             if data.get("recalculated") is False:
                 workbook_note += "Formulas were not calculated by Jarvis. Open the workbook in Excel to recalculate.\n"
+            backup_note = ("No existing file was overwritten.\n" if data["operation"] == "create" else
+                           "Original bytes retained in the private backup record.\n")
             result = TaskResult("apply_edit", "completed" if ok else "failed", "file_write_evidence" if ok else "unverified",
                 f"Proposal {proposal_id}: {data['state']}.\nFile: {data['path']}\n"
                 + workbook_note +
-                f"Written SHA-256: {data['after_sha256']}\nOriginal bytes retained in the private backup record.\n"
+                f"Written SHA-256: {data['after_sha256']}\n" + backup_note +
                 "Byte verification and supported syntax checks only; no runtime tests were executed.")
         elif action == "rollback":
             rollback_id = propose_rollback(proposal_id, project_id, session_id)

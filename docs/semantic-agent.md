@@ -39,7 +39,10 @@ The adapter uses schema-constrained output and a 12,288-token context. Selection
 uses Qwen's private reasoning with a 2,048-token allowance. An unfinished
 selection can retry once without thinking, using 4,096 tokens; that retry costs
 another model call within the same budget. Typed argument extraction disables
-thinking and allows 4,096 tokens. The decision schema also asks for a bounded
+thinking and allows 4,096 tokens. Tools marked by trusted host metadata as
+requiring composition, such as report creation, use private reasoning during
+argument generation to draft complete content from read evidence. This remains
+one counted argument-generation call. The decision schema also asks for a bounded
 account of the objective, actual evidence and next step before the action.
 This field and private reasoning are discarded, never shown as chat replies.
 This changes no base-model installation and adds no paid API.

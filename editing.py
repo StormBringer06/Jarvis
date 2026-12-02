@@ -5,15 +5,17 @@ in the private application database. These controls are not an OS sandbox.
 """
 import ast
 import codecs
+import csv
 import ctypes
 from ctypes import wintypes
 from datetime import datetime, timedelta, timezone
 import difflib
 from hashlib import sha256
 import hmac
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import stat
@@ -30,6 +32,7 @@ from scoped_files import resolve_read_path, resolve_unlinked_path
 MAX_BYTES = 100_000
 MAX_OPERAND = 8000
 MAX_DIFF = 24_000
+CREATABLE_TEXT_EXTENSIONS = {".txt", ".md", ".csv"}
 
 
 def _initialise():
@@ -112,6 +115,18 @@ def _checks(path, data, syntax=True):
     elif path.suffix.casefold() == ".toml":
         tomllib.loads(data.decode("utf-8"))
         checks.append("TOML parsing")
+    elif path.suffix.casefold() == ".csv":
+        if text.lstrip().casefold().startswith("sep="):
+            raise ValueError("CSV separator directives are unsupported; use comma-separated data")
+        rows = list(csv.reader(StringIO(text, newline=""), strict=True))
+        if rows and any(len(row) != len(rows[0]) for row in rows):
+            raise ValueError("CSV rows must have the same number of columns")
+        for row in rows:
+            for cell in row:
+                value = cell.lstrip()
+                if value.startswith(("=", "+", "-", "@")) and not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", value):
+                    raise ValueError("CSV formula cells are unsupported; prefix literal text with an apostrophe")
+        checks.append("CSV parsing, consistent columns and no spreadsheet formula cells")
     return checks
 
 
@@ -141,7 +156,8 @@ def _diff(row):
     after = _display(row["after_data"].decode("utf-8-sig"))
     lines = difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
         fromfile="a/" + row["relative_path"], tofile="b/" + row["relative_path"], lineterm="\n")
-    return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines)
+    heading = "CREATE new UTF-8 file\n" if row["operation"] == "create" else ""
+    return heading + "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines)
 
 
 def _store(project_id, session_id, relative_path, before, after, metadata, operation="edit", parent_id=None, workbook_plan=None):
@@ -150,7 +166,7 @@ def _store(project_id, session_id, relative_path, before, after, metadata, opera
     path = resolve_read_path(root, relative_path)
     if operation == "create":
         if path.exists() or not path.parent.is_dir():
-            raise ValueError("New workbook target already exists or its parent folder is missing")
+            raise ValueError("New file target already exists or its parent folder is missing")
         metadata = path.parent.stat()
     now = datetime.now(timezone.utc)
     row = dict(id=str(uuid4()), project_id=project_id, session_id=session_id, root=str(root),
@@ -191,6 +207,18 @@ def propose_edit(project_id, relative_path, old_text, new_text, session_id=None)
     return _store(project_id, session_id, relative_path, before, after, metadata)
 
 
+def propose_file_creation(project_id, relative_path, content, session_id=None):
+    """Prepare a complete new text artefact without creating or overwriting a file."""
+    if not relative_path.isprintable():
+        raise ValueError("Use a printable relative filename")
+    root = _project(project_id)
+    path = resolve_read_path(root, relative_path)
+    if path.suffix.casefold() not in CREATABLE_TEXT_EXTENSIONS:
+        raise ValueError("New text files must use .txt, .md or .csv")
+    after = content.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    return _store(project_id, session_id, relative_path, b"", after, None, operation="create")
+
+
 def _load(proposal_id, project_id, session_id, conn):
     conn.row_factory = sqlite3.Row
     found = conn.execute("SELECT * FROM edit_proposals WHERE id=?", (proposal_id,)).fetchone()
@@ -217,10 +245,10 @@ def _unchanged(row):
     if row["operation"] == "create":
         path = resolve_read_path(Path(row["root"]), row["relative_path"])
         if path.exists() or not path.parent.is_dir():
-            raise ValueError("New workbook target or its parent folder changed; no write was made")
+            raise ValueError("New file target or its parent folder changed; no write was made")
         metadata = path.parent.stat()
         if [metadata.st_dev, metadata.st_ino, "create"] != json.loads(row["identity_json"]):
-            raise ValueError("New workbook parent folder changed; no write was made")
+            raise ValueError("New file parent folder changed; no write was made")
         return path, metadata
     path, data, metadata = _snapshot(Path(row["root"]), row["relative_path"])
     if (data != row["before_data"] or [metadata.st_dev, metadata.st_ino] != json.loads(row["identity_json"])):
@@ -239,9 +267,10 @@ def review_edit(proposal_id, project_id, session_id=None):
         conn.execute("UPDATE edit_proposals SET review_hash=?,reviewed_fingerprint=? WHERE id=?",
                      (sha256(token.encode()).hexdigest(), row["fingerprint"], proposal_id))
         _event(conn, proposal_id, "reviewed", row["fingerprint"])
-    newline = "CRLF" if b"\r\n" in row["before_data"] else "CR" if b"\r" in row["before_data"] else "LF"
+    format_data = row["after_data"] if row["operation"] == "create" else row["before_data"]
+    newline = "CRLF" if b"\r\n" in format_data else "CR" if b"\r" in format_data else "LF"
     format_note = ("Format: XLSX (OOXML); review all cell, table and calculation changes below.\n" if Path(row["relative_path"]).suffix.casefold() == ".xlsx" else
-                   f"Encoding: UTF-8{' with BOM' if row['before_data'].startswith(bytes.fromhex('efbbbf')) else ''}; original line endings: {newline}\n")
+                   f"Encoding: UTF-8{' with BOM' if format_data.startswith(bytes.fromhex('efbbbf')) else ''}; {'new' if row['operation'] == 'create' else 'original'} line endings: {newline}\n")
     return (f"Proposal: {proposal_id}\nOperation: {row['operation']}\nTarget: {_display(row['root'])} / {row['relative_path']}\n"
             + format_note +
             f"Before SHA-256: {sha256(row['before_data']).hexdigest()}\nAfter SHA-256: {sha256(row['after_data']).hexdigest()}\n"

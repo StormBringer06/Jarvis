@@ -28,9 +28,9 @@ not general file-access grants. Reviews perform targeted freshness checks.
 Natural-language requests such as `Edit notes.txt: replace "old" with "new"` can
 use the model's proposal tool when project reads are authorised. The local model
 may fail to produce a valid proposal; exact `--find`/`--replace` options provide a
-deterministic alternative. Text-file creation/deletion, renaming, shell commands
-and spreadsheet editing are not part of this text-edit workflow. The web app
-supports a separate reviewed workflow for new XLSX workbooks; see
+deterministic alternative. Text-file deletion, renaming and shell commands remain
+unsupported. Reviewed new text/Markdown/CSV files are covered by
+[file creation](file-creation.md), and new XLSX workbooks and workbook changes by
 [workbook editing](spreadsheet-editing.md).
 
 ## Chat

@@ -16,6 +16,7 @@ from uuid import uuid4
 from capabilities import Effect
 from coordinator import TaskResult, arithmetic_expression
 from edit_actions import perform_edit_action
+from file_results import files_for_runs, open_result
 from editing import review_edit
 import memory
 from sessions import ChatSession
@@ -44,6 +45,7 @@ class Job:
         self.result = None
         self.decisions = {}
         self.events = []
+        self.activity = []
         self.root = None
         self.project_id = None
         self.project = None
@@ -52,6 +54,13 @@ class Job:
         self.project_created = False
         self.urls = frozenset(normalise_url(url) for url in requested_urls(task))
         self.search_queries = frozenset(requested_search_queries(task))
+
+    def progress(self, stage, message):
+        with self.condition:
+            if self.cancelled and stage != "cancelled":
+                return
+            self.activity.append(dict(stage=stage, message=str(message)[:240]))
+            self.activity = self.activity[-80:]
 
     def bind(self, project):
         if self.bound:
@@ -102,6 +111,7 @@ class Job:
                            detail=detail, task=self.task, expires_at=time.time() + self.approval_seconds)
             self.audit(request, "requested")
             self.pending, self.status = request, "awaiting_permission"
+            self.progress("waiting", title)
             deadline = time.monotonic() + self.approval_seconds
             while "approved" not in request and not self.cancelled:
                 remaining = deadline - time.monotonic()
@@ -192,6 +202,7 @@ class Job:
     def cancel(self):
         with self.condition:
             self.cancelled = True
+            self.progress("cancelled", "Stopping after any operation already running")
             self.condition.notify_all()
 
     def snapshot(self):
@@ -199,7 +210,7 @@ class Job:
             return dict(id=self.id, session_id=self.session_id, status=self.status,
                         cancelled=self.cancelled, pending={key: value for key, value in self.pending.items()
                             if key != "approved"} if self.pending and "approved" not in self.pending else None,
-                        events=list(self.events), result=self.result)
+                        events=list(self.events), activity=list(self.activity), result=self.result)
 
 
 class Application:
@@ -247,13 +258,14 @@ class Application:
             project_id = project["id"] if project else None
             with memory.connect() as conn:
                 conn.row_factory = sqlite3.Row
-                rows = conn.execute("""SELECT r.task, r.result, r.status, r.verification, r.tool_calls, r.model_calls
+                rows = conn.execute("""SELECT r.id, r.task, r.result, r.status, r.verification, r.tool_calls, r.model_calls
                     FROM session_turns t JOIN task_runs r ON r.id=t.run_id
                     WHERE t.session_id=? AND (t.project_id IS ? OR ?='auto') ORDER BY t.sequence DESC LIMIT 100""",
                     (self.session_id, project_id, session["selection_mode"])).fetchall()
+            files = files_for_runs(self.session_id, [row["id"] for row in rows])
             return dict(session=session, sessions=memory.list_sessions(), projects=memory.list_projects(),
                         active_project=project,
-                        history=[{**dict(row), "result": display_text(row["result"])} for row in reversed(rows)],
+                        history=[{**dict(row), "result": display_text(row["result"]), "files": files.get(row["id"], [])} for row in reversed(rows)],
                         active_job=self.active.id if self.active else None)
 
     def start(self, task, options, expected_scope=None):
@@ -281,6 +293,12 @@ class Application:
             self.idle()
             self._check_scope(expected_scope)
             return {"path": choose_directory("Choose an existing project folder")}
+
+    def open_file_result(self, proposal_id, action, expected_scope):
+        with self.lock:
+            self.idle()
+            session = self._check_scope(expected_scope)
+            return open_result(proposal_id, action, session)
 
     def add_resources(self, kind, expected_scope=None):
         from windows_dialogs import choose_directory, choose_files
@@ -346,6 +364,7 @@ class Application:
             texts = [display_text(result.text)]
             for proposal_id in proposals:
                 project_id = job.project_id
+                job.progress("review", "Preparing the complete file review")
                 review = review_edit(proposal_id, project_id, job.session_id)
                 token = re.search(r"(?m)^Approval token: ([0-9a-f]+)$", review)[1]
                 approved = job.ask(Effect.FILE_WRITE, f"{job.root} | proposal {proposal_id}",
@@ -354,16 +373,19 @@ class Application:
                     if job.cancelled:
                         break
                     action = "approve" if approved else "reject"
+                    job.progress("saving" if approved else "declined", "Saving the approved file" if approved else "File change declined")
                     written = perform_edit_action(action, proposal_id, project_id, job.session_id,
                                                   token if approved else None)
                     memory.save_session_turn(job.session_id, project_id, "File change decision", written)
                 texts.append(written.text)
                 result = written
+            job.progress("completed", "Task finished")
             with job.condition:
                 job.result = dict(text="\n\n".join(texts), status=result.status, verification=result.verification,
                                   tool_calls=result.tool_calls, model_calls=result.model_calls)
                 job.status = "cancelled" if job.cancelled else "completed"
         except Exception as exc:
+            job.progress("failed", "The task could not finish")
             with job.condition:
                 job.result = dict(text=f"Task could not finish: {type(exc).__name__}: {exc}", status="failed",
                                   verification="unverified", tool_calls=0, model_calls=0)
@@ -506,6 +528,11 @@ class Handler(BaseHTTPRequestHandler):
                 if type(resource_id) is not int or resource_id < 1:
                     raise ValueError("Choose a valid project resource")
                 return self.send(200, self.server.app.remove_resource(resource_id, data.get("scope")))
+            if path == "/api/open-result":
+                if not isinstance(data.get("scope"), dict):
+                    raise ValueError("Refresh the chat before opening a result")
+                return self.send(200, self.server.app.open_file_result(
+                    data.get("proposal_id"), data.get("action"), data["scope"]))
             if path == "/api/delete-chat":
                 if not isinstance(data.get("scope"), dict):
                     raise ValueError("Refresh the chat before deleting it")

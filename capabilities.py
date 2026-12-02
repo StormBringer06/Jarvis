@@ -34,6 +34,11 @@ class Policy:
     mcp_git_roots: frozenset[str] = frozenset()
     permission_gate: Any = field(default=None, repr=False, compare=False)
 
+    def report_progress(self, stage, message):
+        callback = getattr(self.permission_gate, "progress", None)
+        if callable(callback):
+            callback(stage, message)
+
     def available(self, effect: Effect, root=None) -> bool:
         """Advertising a requestable tool never grants or prompts for access."""
         return self.permits(effect, root) or bool(
@@ -106,6 +111,7 @@ class RegisteredTool:
     tool: Any
     effect: Effect
     root: str | None = None
+    ready: Any = None
 
 
 @dataclass
@@ -129,17 +135,27 @@ class ToolRegistry:
         self._tools: dict[str, RegisteredTool] = {}
         self.history: list[Receipt] = []
 
-    def register(self, tool, effect: Effect, root: str | None = None):
+    def register(self, tool, effect: Effect, root: str | None = None, *, ready=None):
         if tool.name in self._tools:
             raise ValueError(f"Duplicate tool: {tool.name}")
         if not isinstance(effect, Effect):
             raise ValueError("A trusted effect classification is required")
         if effect in {Effect.PROJECT_READ, Effect.MCP_GIT_READ} and not root:
             raise ValueError("Project tools require a root")
-        self._tools[tool.name] = RegisteredTool(tool, effect, root)
+        self._tools[tool.name] = RegisteredTool(tool, effect, root, ready)
 
     def available(self, policy: Policy):
-        return [entry.tool for entry in self._tools.values() if policy.available(entry.effect, entry.root)]
+        return [entry.tool for entry in self._tools.values() if policy.available(entry.effect, entry.root)
+                and (entry.ready is None or entry.ready())]
+
+    def has_content_reads(self, roots):
+        read_roots = {entry.root for receipt in self.history
+                      if receipt.status == "succeeded"
+                      and (receipt.name.endswith("read_project_file") or receipt.name.endswith("read_workbook_range")
+                           or receipt.name.endswith("inspect_python_file"))
+                      and (entry := self._tools.get(receipt.name)) is not None
+                      and entry.effect == Effect.PROJECT_READ}
+        return all(root in read_roots for root in roots)
 
     def call_batch(self, calls: list[dict], policy: Policy, budget: Budget) -> list[Receipt]:
         # Resolve every requested ID, including rejected batches; never partially execute one.
@@ -151,6 +167,7 @@ class ToolRegistry:
             effect = entry.effect.value if entry else "unknown"
             error = ("Tool budget exceeded" if over_budget else
                      "Unknown tool" if entry is None else
+                     "Read the referenced attached sources before preparing this file" if entry.ready is not None and not entry.ready() else
                      "Permission denied" if not policy.authorise(entry.effect,
                           call.get("args", {}).get("parent_path") if entry.effect == Effect.PROJECT_CREATE else entry.root,
                           url=call.get("args", {}).get("url") if entry.effect == Effect.NETWORK else None,
@@ -160,9 +177,17 @@ class ToolRegistry:
             if error is None and entry.effect == Effect.NETWORK and policy.permission_gate is None and not policy.permits_url(call.get("args", {}).get("url")):
                 error = "URL was not explicitly granted for this task"
             if error:
+                policy.report_progress("blocked", "An operation was blocked by access or task limits")
                 results.append(Receipt(call["id"], name, effect, "denied", error))
                 continue
             budget.tools += 1
+            stage = ("preparing" if name.startswith(("propose_", "request_new_")) else
+                     "searching" if entry.effect == Effect.WEB_SEARCH else
+                     "calculating" if entry.effect == Effect.COMPUTE else "reading")
+            target = call.get("args", {}).get("relative_path")
+            label = {"preparing": "Preparing a reviewable result", "searching": "Searching the approved query",
+                     "calculating": "Calculating", "reading": "Reading authorised evidence"}[stage]
+            policy.report_progress(stage, label + (f": {target}" if isinstance(target, str) else ""))
             try:
                 output = entry.tool.invoke({**call, "type": "tool_call"})
                 artifact = output.artifact if isinstance(output.artifact, dict) else {}
@@ -175,6 +200,8 @@ class ToolRegistry:
             except Exception as exc:
                 results.append(Receipt(call["id"], name, effect, "failed",
                                        f"{type(exc).__name__}: {exc}"))
+            policy.report_progress("tool_complete" if results[-1].status == "succeeded" else "tool_failed",
+                                   "Operation finished" if results[-1].status == "succeeded" else "Operation could not finish")
         for receipt, call in zip(results, calls):
             receipt.arguments = dict(call.get("args", {}))
         self.history.extend(results)
