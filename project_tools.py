@@ -4,6 +4,7 @@ from pathlib import Path
 from langchain_core.tools import tool
 from source_inspection import python_evidence
 from scoped_files import IGNORED_DIRS, resolve_read_path, resolve_unlinked_path
+from resource_inventory import render_resource_inventory
 
 ALLOWED_EXTENSIONS = {
     ".py", ".js", ".jsx", ".ts", ".tsx",
@@ -18,7 +19,8 @@ MAX_OUTPUT_CHARS = 2400
 MAX_SCAN_FILES = 2000
 
 
-def create_project_tools(project_root: str, *, tool_prefix: str = "", single_file: bool = False):
+def create_project_tools(project_root: str, *, tool_prefix: str = "", single_file: bool = False,
+                         registered_resources=()):
     """Create read-only tools restricted to one project or attached resource."""
 
     scope_label = Path(project_root).name
@@ -46,7 +48,7 @@ def create_project_tools(project_root: str, *, tool_prefix: str = "", single_fil
         return f"{tool_prefix}_{name}" if tool_prefix else name
 
     scope_description = (f"the attached resource {scope_label!r}" if tool_prefix
-                         else "the active project")
+                         else "the active project's main folder only, excluding separately attached resources")
 
     def readable_paths():
         if attached_file is not None:
@@ -95,7 +97,10 @@ def create_project_tools(project_root: str, *, tool_prefix: str = "", single_fil
             if len(files) >= 200 or sum(len(f) + 1 for f in files) >= MAX_OUTPUT_CHARS:
                 break
 
-        return "\n".join(files) or "No readable files found", {
+        content = "\n".join(files) or "No readable files found in this scope."
+        if registered_resources:
+            content += "\n\n" + render_resource_inventory(registered_resources)
+        return content, {
             "ok": True, "kind": "file_listing", "files": files, "complete": False}
 
     @tool(tool_name("inspect_python_file"),

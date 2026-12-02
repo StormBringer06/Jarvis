@@ -126,6 +126,74 @@ class WebAppTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Symbolic links and junctions"):
                     memory.add_project_resources(self.project_id, [external])
 
+    def test_empty_main_folder_does_not_hide_attached_workbook(self):
+        from openpyxl import Workbook
+        with tempfile.TemporaryDirectory() as external:
+            path = Path(external) / "attached.xlsx"
+            workbook = Workbook()
+            workbook.active.title = "Data"
+            workbook.active["A1"] = "Attached evidence"
+            workbook.save(path)
+            workbook.close()
+            # Start in automatic mode with a recently used project, as in a new chat.
+            self.app.change("scope", {"mode": "auto"})
+            with patch.object(self.app, "active_project", return_value=memory.get_project(self.project_id)), \
+                    patch("windows_dialogs.choose_files", return_value=(str(path),)):
+                self.app.add_resources("files")
+            state = self.app.state()
+            self.assertEqual(state["session"]["selection_mode"], "project")
+            resource = state["active_project"]["resources"][0]
+            prefix = f"attached_{resource['id']}"
+            calls = []
+
+            def decide(messages):
+                calls.append(messages)
+                reference = str(messages[1].content)
+                self.assertIn('"name": "attached.xlsx"', reference)
+                self.assertIn(prefix, reference)
+                if len(calls) == 1:
+                    return AIMessage(content="", tool_calls=[dict(name="list_spreadsheets", args={}, id="main")])
+                if len(calls) == 2:
+                    self.assertIn("No permitted spreadsheet filenames", messages[-1].content)
+                    self.assertIn("attached.xlsx", messages[-1].content)
+                    self.assertIn("contents not opened", messages[-1].content)
+                    return AIMessage(content="", tool_calls=[dict(name=prefix + "_inspect_workbook",
+                        args={"relative_path": "attached.xlsx"}, id="attached")])
+                self.assertIn("Data", messages[-1].content)
+                return AIMessage(content="The attached workbook contains the Data worksheet.")
+
+            self.model.invoke.side_effect = decide
+            job = self.start("Can you see the spreadsheet I attached?")
+            main = self.pending(job, "project_read")
+            job.decide(main["id"], True)
+            attached = self.pending(job, "project_read")
+            self.assertEqual(attached["scope"], str(path))
+            job.decide(attached["id"], True)
+            result = self.finish(job)
+            self.assertIn("Data worksheet", result["result"]["text"])
+            self.assertEqual([event["scope"] for event in job.events], [str(self.root), str(path)])
+
+    def test_attachment_denial_never_opens_the_file(self):
+        self.project()
+        with tempfile.TemporaryDirectory() as external:
+            path = Path(external) / "reference.txt"
+            path.write_text("Private fixture", encoding="utf-8")
+            resource = memory.add_project_resources(self.project_id, [path])[0]
+            self.model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(
+                name=f"attached_{resource['id']}_read_project_file", args={"relative_path": path.name}, id="denied")])]
+            original_open = Path.open
+            def guarded_open(selected, *args, **kwargs):
+                if selected == path:
+                    raise AssertionError("Denied file was opened")
+                return original_open(selected, *args, **kwargs)
+            with patch("project_tools.Path.open", new=guarded_open):
+                job = self.start("Read the attached reference.txt")
+                request = self.pending(job, "project_read")
+                job.decide(request["id"], False)
+                result = self.finish(job)
+            self.assertNotEqual(result["result"]["status"], "failed")
+            self.assertIn("Permission denied", result["result"]["text"])
+
     def test_deleting_project_preserves_files_and_chats(self):
         self.project()
         job = self.start("2 + 2")

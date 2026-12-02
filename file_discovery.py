@@ -7,6 +7,7 @@ import time
 
 from langchain_core.tools import tool
 from scoped_files import resolve_read_path, resolve_unlinked_path
+from resource_inventory import render_resource_inventory
 
 SPREADSHEET_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".ods"}
 MAX_ENTRIES = 2000
@@ -71,13 +72,20 @@ def render_listing(data):
     return "\n".join(lines)
 
 
-def create_discovery_tools(root, *, tool_prefix: str = ""):
+def create_discovery_tools(root, *, tool_prefix: str = "", single_file=False, registered_resources=()):
     root = resolve_unlinked_path(root)
+    attached_file = root if single_file else None
+    if single_file:
+        if not attached_file.is_file():
+            raise ValueError("Invalid attached spreadsheet file")
+        root = root.parent
     if not root.is_dir():
         raise ValueError("Invalid discovery directory")
 
     name = f"{tool_prefix}_list_spreadsheets" if tool_prefix else "list_spreadsheets"
-    scope_description = f"the attached folder {root.name!r}" if tool_prefix else "the selected root"
+    scope_description = (f"the single attached file {attached_file.name!r}" if attached_file else
+                         f"the attached folder {root.name!r}" if tool_prefix else
+                         "the project's main folder only, excluding separately attached resources")
 
     @tool(name, description=f"List bounded .xlsx, .xls, .xlsm, .csv, .tsv and .ods filenames in {scope_description}; never opens workbook contents.",
           response_format="content_and_artifact")
@@ -87,7 +95,19 @@ def create_discovery_tools(root, *, tool_prefix: str = ""):
         Returns bounded .xlsx/.xls/.xlsm/.csv/.tsv/.ods discovery, not cell contents.
         XLSX previews require the separate workbook tools. Never opens workbooks.
         """
-        data = discover_spreadsheets(root)
-        return render_listing(data), data
+        if attached_file is not None:
+            path = resolve_read_path(root, attached_file.name)
+            if not path.is_file():
+                raise ValueError("Attached file no longer exists")
+            files = [dict(path=path.name, format=path.suffix.casefold(),
+                          xlsx_preview=path.suffix.casefold() == ".xlsx")] if path.suffix.casefold() in SPREADSHEET_EXTENSIONS else []
+            data = dict(ok=True, kind="spreadsheet_listing", root=str(attached_file), files=files,
+                        complete=True, scanned_entries=1)
+        else:
+            data = discover_spreadsheets(root)
+        content = f"Scope: {scope_description}\n" + render_listing(data)
+        if registered_resources:
+            content += "\n\n" + render_resource_inventory(registered_resources)
+        return content, data
 
     return [list_spreadsheets]

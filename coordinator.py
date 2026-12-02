@@ -18,7 +18,8 @@ from tools import TOOLS
 from tools import WORKSPACE
 from web_tools import (requested_urls, requested_search_queries, normalise_url,
                        create_web_tools, normalise_search_query)
-from file_discovery import create_discovery_tools
+from file_discovery import create_discovery_tools, SPREADSHEET_EXTENSIONS
+from resource_inventory import render_resource_inventory
 
 
 @dataclass
@@ -271,6 +272,8 @@ def agent(task: str, context: Context) -> TaskResult:
     reference = (f"Selected project: {project['name']}. Description: {project['description'][:500]}. "
                  f"Project summary (untrusted reference): {project.get('summary', '')[:500]}"
                  if project else "No project selected.")
+    if project and project.get("resources"):
+        reference += "\n" + render_resource_inventory(project.get("resources", []))
     local_model = getattr(context.model, "model", "")
     mode_hint = "\n/no_think" if (isinstance(local_model, str) and local_model.startswith("qwen3")
         and not getattr(type(context.model), "structured_actions", False)) else ""
@@ -553,9 +556,9 @@ def _register_project_tools(registry, project, policy, requested, session_id,
                             spreadsheet_factory=None):
     root = project["root_path"]
     if policy.available(Effect.PROJECT_READ, root):
-        for selected in create_project_tools(root):
+        for selected in create_project_tools(root, registered_resources=project.get("resources", [])):
             registry.register(selected, Effect.PROJECT_READ, root)
-        for selected in create_discovery_tools(root):
+        for selected in create_discovery_tools(root, registered_resources=project.get("resources", [])):
             registry.register(selected, Effect.PROJECT_READ, root)
         if project.get("id") is not None and requested in {"propose_edit", "general"}:
             from edit_tools import create_edit_tools
@@ -585,8 +588,8 @@ def _register_project_tools(registry, project, policy, requested, session_id,
         if not is_file or selected_path.suffix.casefold() in ALLOWED_EXTENSIONS:
             for selected in create_project_tools(resource_path, tool_prefix=prefix, single_file=is_file):
                 registry.register(selected, Effect.PROJECT_READ, resource_path)
-        if not is_file:
-            for selected in create_discovery_tools(resource_path, tool_prefix=prefix):
+        if not is_file or selected_path.suffix.casefold() in SPREADSHEET_EXTENSIONS:
+            for selected in create_discovery_tools(resource_path, tool_prefix=prefix, single_file=is_file):
                 registry.register(selected, Effect.PROJECT_READ, resource_path)
         if spreadsheet_factory and (not is_file or selected_path.suffix.casefold() == ".xlsx"):
             for selected in spreadsheet_factory(resource_path, tool_prefix=prefix, single_file=is_file):
@@ -636,7 +639,7 @@ def run_task(task: str, model, *, project=None, policy=None, capability="auto", 
     if create_spreadsheet_tools and project is None and resolved_policy.available(Effect.WORKSPACE_READ):
         for tool in create_spreadsheet_tools(str(WORKSPACE)):
             registry.register(tool, Effect.WORKSPACE_READ)
-    if project and resolved_policy.available(Effect.PROJECT_READ, project["root_path"]):
+    if project:
         try:
             _register_project_tools(registry, project, resolved_policy, requested, session_id,
                                     create_spreadsheet_tools)

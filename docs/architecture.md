@@ -39,6 +39,10 @@ opened automatically.
 separates automatic conversational project inference from file authorisation.
 `memory.py` stores persistent project resource scopes as distinct files/folders;
 each selected scope still receives its own task-bound read decision. Project
+attachment metadata is supplied separately from file evidence through
+`resource_inventory.py`. Main-folder listings include that inventory without
+opening attachments; scope-specific tools inspect the actual resources after
+approval. Single-file discovery never scans the file's parent directory. Project
 deletion removes only app registrations and leaves physical files and existing
 chats intact. Deleting a chat removes its saved turns and run records; separate
 file-review/rollback records remain available.

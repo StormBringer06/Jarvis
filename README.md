@@ -152,6 +152,11 @@ attached to their project but retain separate task-scoped read permission. They
 are read-only context; reviewed edits and new workbooks are limited to the
 project's main folder.
 
+Adding resources selects that project for the current chat. The agent receives
+an inventory of registered attachment names and their scoped tools; this metadata
+does not mean their contents have been read. Main-folder listings explicitly
+exclude attached resources, which can be inspected through their own tools.
+
 New chats infer context from a named project, the recent project for file tasks,
 or the sole registered project when appropriate. General questions stay
 unscoped. Mention another registered project to switch during a chat, or select
@@ -219,6 +224,7 @@ With Ollama running, run the live model evaluations separately:
 ```powershell
 .\.venv\Scripts\python.exe -m evaluations.semantic_agent
 .\.venv\Scripts\python.exe -m evaluations.workbook_conversation
+.\.venv\Scripts\python.exe -m evaluations.attached_resources
 ```
 
 Run these **one at a time** to avoid queued inference requests timing out. The
@@ -227,6 +233,10 @@ chat without approving writes. The workbook conversation uses temporary fixtures
 and simulated approvals to check custom data, formulas, formatting, rejection,
 approval, follow-up editing and exact rollback. These checks do not certify
 Excel's application rendering or calculation behaviour.
+
+The attachment evaluation checks worksheet inspection and cell reads from a
+separately attached workbook while the project's main folder is empty. It uses
+temporary data and checks that stale conversation does not hide new attachments.
 
 For CLI maintenance and capability discovery:
 
