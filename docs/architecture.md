@@ -109,8 +109,9 @@ with `--no-workspace-read`. Workspace files are not exposed when a project is
 selected. Web page reads require `--allow-web` and exact user-supplied URLs; web search
 requires approval for the exact query. Search results do not grant page access.
 Project selection grants no network access. The web app can request creation of a
-named project; the user must approve and choose its parent folder before Jarvis
-creates a child folder. New workbooks and edits are proposals under a project-read
+named project; the user must approve its destination before Jarvis creates a child
+folder, defaulting to `Jarvis/projects` when no parent folder is supplied.
+New workbooks and edits are proposals under a project-read
 grant, then require separate human host review and approval. Generic writes,
 shell commands and external submissions remain denied. No model tool can
 approve/apply, and no unrestricted file-write grant is introduced.

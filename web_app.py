@@ -131,11 +131,12 @@ class Job:
                 return False
             try:
                 project_name = memory.validate_project_name(project_name)
-            except ValueError:
+                project_parent = memory.project_parent_path(root)
+            except (ValueError, OSError):
                 return False
         scope = (normalise_url(url) if effect == Effect.NETWORK and url is not None else
                  normalise_search_query(query) if effect == Effect.WEB_SEARCH and query is not None else
-                 f"New project: {project_name.strip()}" if effect == Effect.PROJECT_CREATE else
+                 f"New project: {project_name.strip()}\nFolder: {project_parent / project_name}" if effect == Effect.PROJECT_CREATE else
                  str(WORKSPACE.resolve()) if effect == Effect.WORKSPACE_READ else
                  str(Path(root).resolve()) if effect in {Effect.PROJECT_READ, Effect.MCP_GIT_READ} and root
                  else self.root)
@@ -153,23 +154,23 @@ class Job:
                 Effect.WORKSPACE_READ: "Read supported text files and spreadsheets in Jarvis's general workspace for the current task.",
                 Effect.NETWORK: "Retrieve this exact public HTTPS URL for the current task. No authentication or form submission.",
                 Effect.WEB_SEARCH: "Search the public web for this exact query for the current task. Result pages will not be opened automatically.",
-                Effect.PROJECT_CREATE: "Create a named child folder after you choose its parent folder in the native folder picker.",
+                Effect.PROJECT_CREATE: "Create and register the named project at the displayed folder. File changes require their own approval.",
             }
             self.decisions[key] = self.ask(effect, scope, titles[effect],
                 descriptions[effect] + (f"\nRequested operation: {operation}" if operation else ""))
         return self.decisions[key] and not self.cancelled
 
-    def create_project(self, name, description):
+    def create_project(self, name, description, parent_path=""):
         if self.cancelled or self.project_created or not requests_new_project(self.task):
             raise ValueError("This task cannot create another project")
-        from windows_dialogs import choose_directory
-        parent = choose_directory("Choose a parent folder for the new project")
-        if parent is None:
-            raise ValueError("Parent-folder selection was cancelled; no project was created")
+        parent = memory.project_parent_path(parent_path)
+        scope = f"New project: {memory.validate_project_name(name)}\nFolder: {parent / name.strip()}"
+        if not self.decisions.get((Effect.PROJECT_CREATE, scope)):
+            raise ValueError("This project folder has not been approved")
         with self.condition:
             if self.cancelled:
                 raise ValueError("Task was cancelled before project creation")
-            project = memory.create_project_folder(name, description, parent)
+            project = memory.create_project_folder(name, description, parent_path)
             project["resources"] = memory.list_project_resources(project["id"])
             self.project_created = True
             self.project = project
@@ -381,10 +382,13 @@ class Application:
             elif action == "scope":
                 ChatSession(None, self.session_id).select(data.get("mode"), data.get("project"))
             elif action == "register":
-                if not all(isinstance(data.get(key), str) for key in ("name", "path")):
-                    raise ValueError("Supply a project name and existing folder")
+                if not isinstance(data.get("name"), str) or not isinstance(data.get("path", ""), (str, type(None))):
+                    raise ValueError("Supply a project name and an optional existing folder")
                 self._check_scope(data.get("scope"))
-                project_id = memory.register_project(data["name"], "Added through the local web app", data["path"])
+                if data.get("path"):
+                    project_id = memory.register_project(data["name"], "Added through the local web app", data["path"])
+                else:
+                    project_id = memory.create_project_folder(data["name"], "Created through the local web app")["id"]
                 from memory import select_session_project
                 select_session_project(self.session_id, "project", project_id)
             else:

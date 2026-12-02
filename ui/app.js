@@ -151,16 +151,22 @@ $('#add-project').addEventListener('click', () => { $('#project-error').textCont
 $('#project-cancel').addEventListener('click', () => $('#project-dialog').close());
 $('#project-form').addEventListener('submit', async event => {
   event.preventDefault();
-  if (!selectedProjectPath) { $('#project-error').textContent = 'Choose a folder first.'; return; }
   try { state = await api('/api/register', {name: $('#project-name').value.trim(), path: selectedProjectPath, scope: scopeData()}); $('#project-dialog').close(); selectedProjectPath = null; render(); }
   catch (err) { $('#project-error').textContent = err.message; }
 });
-$('#project-dialog').addEventListener('close', () => { selectedProjectPath = null; $('#chosen-project-folder').textContent = 'No folder selected'; });
+function showProjectFolder() {
+  const name = $('#project-name').value.trim();
+  $('#chosen-project-folder').textContent = selectedProjectPath || (name ? `Will create Jarvis\\projects\\${name}` : 'A new folder will be created inside Jarvis\\projects.');
+  $('#reset-project-folder').hidden = !selectedProjectPath;
+}
+$('#project-name').addEventListener('input', showProjectFolder);
+$('#reset-project-folder').addEventListener('click', () => { selectedProjectPath = null; showProjectFolder(); });
+$('#project-dialog').addEventListener('close', () => { selectedProjectPath = null; showProjectFolder(); });
 $('#choose-project-folder').addEventListener('click', async () => {
   $('#project-error').textContent = '';
   try {
     const result = await api('/api/pick-project-folder', {scope: scopeData()});
-    if (result.path) { selectedProjectPath = result.path; $('#chosen-project-folder').textContent = result.path; }
+    if (result.path) { selectedProjectPath = result.path; showProjectFolder(); }
   } catch (err) { $('#project-error').textContent = err.message; }
 });
 async function addResources(kind) {

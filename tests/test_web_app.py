@@ -187,7 +187,7 @@ class WebAppTests(unittest.TestCase):
             workbook_path = Path(parent) / "Household budget" / "Budget.xlsx"
             self.model.invoke.side_effect = [
                 AIMessage(content="", tool_calls=[dict(name="request_new_project",
-                    args={"name": "Household budget", "description": "Budget spreadsheet"}, id="create-project")]),
+                    args={"name": "Household budget", "description": "Budget spreadsheet", "parent_path": parent}, id="create-project")]),
                 AIMessage(content="", tool_calls=[dict(name="propose_new_workbook",
                     args={"relative_path": "Budget.xlsx", "changes": {
                         "sheet_name": "Budget",
@@ -197,7 +197,7 @@ class WebAppTests(unittest.TestCase):
             with patch("windows_dialogs.choose_directory", return_value=parent) as picker:
                 job = self.start("Create a new budgetting spreadsheet")
                 create = self.pending(job, "project_create")
-                self.assertEqual(create["scope"], "New project: Household budget")
+                self.assertEqual(create["scope"], f"New project: Household budget\nFolder: {workbook_path.parent}")
                 picker.assert_not_called()
                 job.decide(create["id"], True)
                 read = self.pending(job, "project_read")
@@ -209,7 +209,7 @@ class WebAppTests(unittest.TestCase):
                 self.assertFalse(workbook_path.exists())
                 job.decide(write["id"], True)
                 result = self.finish(job)
-                picker.assert_called_once()
+                picker.assert_not_called()
             self.assertEqual(result["status"], "completed", result)
             workbook = load_workbook(workbook_path)
             self.addCleanup(workbook.close)
@@ -246,6 +246,44 @@ class WebAppTests(unittest.TestCase):
             self.finish(job)
         picker.assert_not_called()
         self.assertNotIn("New budget", [item["name"] for item in memory.list_projects()])
+
+    def test_name_only_registration_creates_default_folder_and_keeps_existing_folder_option(self):
+        default = self.root / "projects"
+        with patch.object(memory, "DEFAULT_PROJECTS_DIR", default):
+            state = self.app.change("register", {"name": "New project", "path": None})
+            project = state["active_project"]
+            self.assertEqual(Path(project["root_path"]), default / "New project")
+            self.assertTrue((default / "New project").is_dir())
+            with self.assertRaises((ValueError, FileExistsError)):
+                self.app.change("register", {"name": "New project"})
+            with self.assertRaises(ValueError):
+                self.app.change("register", {"name": "../escape"})
+        existing = self.root / "existing"
+        existing.mkdir()
+        state = self.app.change("register", {"name": "Existing", "path": str(existing)})
+        self.assertEqual(Path(state["active_project"]["root_path"]), existing)
+
+    def test_agent_default_project_requires_approval_without_a_folder_picker(self):
+        self.model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="request_new_project",
+            args={"name": "Default project"}, id="default-project")]), AIMessage(content="Project created.")]
+        default = self.root / "projects"
+        with patch.object(memory, "DEFAULT_PROJECTS_DIR", default), \
+                patch("windows_dialogs.choose_directory") as picker:
+            job = self.start("Create a new project")
+            request = self.pending(job, "project_create")
+            self.assertIn(str(default / "Default project"), request["scope"])
+            self.assertFalse(default.exists())
+            job.decide(request["id"], True)
+            self.assertEqual(self.finish(job)["status"], "completed")
+            self.assertTrue((default / "Default project").is_dir())
+            picker.assert_not_called()
+
+    def test_unapproved_project_destination_cannot_be_substituted(self):
+        job = Job(self.app.session_id, "Create a new project", {})
+        job.bind(None)
+        with self.assertRaisesRegex(ValueError, "not been approved"):
+            job.create_project("Unapproved", "", str(self.root))
+        self.assertFalse((self.root / "Unapproved").exists())
 
     def test_workbook_example_table_uses_read_and_write_popups(self):
         from openpyxl import Workbook, load_workbook

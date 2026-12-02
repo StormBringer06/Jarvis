@@ -21,10 +21,14 @@ requests use a named, recently used, or unambiguous project. Choose a project to
 pin the chat, or mention another project to switch context. **General** disables
 project context for that chat.
 
-**Add a project** opens the standard folder picker for an existing project folder.
+**Add a project** requires only a name. If no folder is selected, Jarvis creates
+`projects\<name>` inside the Jarvis directory. The form shows the default location;
+**Choose existing folder** selects an existing project folder instead, and
+**Use default folder** clears that selection.
 If you ask Jarvis to create a substantial new artifact such as a budgeting
-spreadsheet, Jarvis first asks permission to create a project, then opens a
-folder picker for its parent and creates a named child folder. The project is
+spreadsheet, Jarvis first asks permission to create a project at the displayed
+destination. It defaults to `Jarvis\projects`; an explicitly supplied existing
+parent folder can override that location. The project is
 switched into the current conversation.
 
 **Add files** opens a multi-select file picker; **Add folder** attaches one folder.
@@ -33,6 +37,11 @@ from the sidebar, and never broaden to a shared parent directory. When used,
 each attached file/folder gets its own task-scoped read permission prompt.
 Attached resources are read-only context; reviewed edits and new workbooks are
 limited to the project's main folder.
+
+Pickers use Windows' modern [Common Item Dialog](https://learn.microsoft.com/en-us/windows/win32/shell/common-file-dialog)
+with [per-monitor DPI awareness](https://learn.microsoft.com/en-us/windows/win32/hidpi/dpi-awareness-context).
+The foreground browser window is supplied as the owner so Windows can place
+the picker on that window's monitor. Placement remains controlled by Windows.
 
 **Delete project** removes its project/resource registrations from Jarvis without
 deleting any physical files or folders. Existing chats are kept and switched to

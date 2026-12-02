@@ -119,8 +119,9 @@ inference stays local; approved web-page tools make their own network requests.
 ## Everyday use
 
 1. Open the app and write naturally; **Infer from my request** is the default.
-2. Choose **Add a project** to register an existing folder, or ask Jarvis to
-   create a project for a substantial new artifact and select its parent folder.
+2. Choose **Add a project** and enter a name. Without a folder selection,
+   Jarvis creates `projects\<name>` inside its own directory. You can instead
+   choose an existing folder.
 3. Use **Add files** or **Add folder** to attach persistent read-only resources.
 4. Choose **General** to exclude project context, or select a project to pin it.
 5. Send the request and approve or deny any required access pop-up.
@@ -155,8 +156,9 @@ New chats infer context from a named project, the recent project for file tasks,
 or the sole registered project when appropriate. General questions stay
 unscoped. Mention another registered project to switch during a chat, or select
 one to pin it. If a substantial new file artifact needs a project, Jarvis asks
-permission and opens a parent-folder picker before creating a named child
-folder. Switching context changes the displayed history; saved history never
+permission before creating `Jarvis\projects\<name>`. An explicitly supplied
+existing parent folder can override that default. Switching context changes
+the displayed history; saved history never
 restores permissions.
 
 ### Permissions and data
@@ -233,7 +235,7 @@ For CLI maintenance and capability discovery:
 .\.venv\Scripts\python.exe main.py --list-projects
 ```
 
-Keep environments, credentials, personal workspaces, databases and machine-local
+Keep environments, credentials, the local `projects/` folder, personal workspaces, databases and machine-local
 shortcuts out of Git. See `.gitignore` and [the project workflow](AGENTS.md).
 
 ## Further documentation

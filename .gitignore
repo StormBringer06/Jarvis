@@ -10,6 +10,7 @@ htmlcov/
 # Private task history, project registry, and working files
 data/
 workspace/
+/projects/
 *.db
 *.db-*
 *.sqlite*

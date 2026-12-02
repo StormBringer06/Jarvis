@@ -10,6 +10,7 @@ from uuid import uuid4
 from scoped_files import resolve_read_path, resolve_unlinked_path
 
 BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_PROJECTS_DIR = BASE_DIR / "projects"
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
@@ -163,11 +164,25 @@ def validate_project_name(name):
     return name
 
 
-def create_project_folder(name, description, parent_path):
-    name = validate_project_name(name)
-    parent = resolve_unlinked_path(parent_path)
-    if not parent.is_dir() or parent == Path(parent.anchor):
+def project_parent_path(parent_path=None):
+    """Resolve an explicit parent or the private, application-local default."""
+    if parent_path:
+        parent = resolve_unlinked_path(parent_path)
+    else:
+        parent = resolve_unlinked_path(DEFAULT_PROJECTS_DIR.parent) / DEFAULT_PROJECTS_DIR.name
+        if parent.exists():
+            parent = resolve_unlinked_path(parent)
+    if (parent.exists() and not parent.is_dir()) or parent == Path(parent.anchor):
         raise ValueError("Choose an existing parent folder, not a drive root")
+    return parent
+
+
+def create_project_folder(name, description, parent_path=None):
+    name = validate_project_name(name)
+    parent = project_parent_path(parent_path)
+    if not parent_path:
+        parent.mkdir(exist_ok=True)
+    parent = resolve_unlinked_path(parent)
     root = parent / name
     root.mkdir()
     try:

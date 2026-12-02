@@ -151,7 +151,8 @@ class ToolRegistry:
             effect = entry.effect.value if entry else "unknown"
             error = ("Tool budget exceeded" if over_budget else
                      "Unknown tool" if entry is None else
-                     "Permission denied" if not policy.authorise(entry.effect, entry.root,
+                     "Permission denied" if not policy.authorise(entry.effect,
+                          call.get("args", {}).get("parent_path") if entry.effect == Effect.PROJECT_CREATE else entry.root,
                           url=call.get("args", {}).get("url") if entry.effect == Effect.NETWORK else None,
                           query=call.get("args", {}).get("query") if entry.effect == Effect.WEB_SEARCH else None,
                           operation=(f"{name}: {call.get('args', {}).get('name', '')}"

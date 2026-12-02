@@ -52,7 +52,18 @@
     <div class="dialog-actions"><button id="deny" class="secondary">Deny</button><button id="approve">Approve for this task</button></div>
   </dialog>
   <dialog id="project-dialog" aria-labelledby="project-title">
-    <form id="project-form"><span class="eyebrow">WORK WITH YOUR FILES</span><h2 id="project-title">Add a project</h2><p>Choose an existing folder with the standard folder picker. Adding it does not grant file access.</p><label for="project-name">Project name</label><input id="project-name" required maxlength="80" placeholder="My project"><button id="choose-project-folder" class="secondary" type="button">Choose folder…</button><p id="chosen-project-folder" class="selected-path">No folder selected</p><p id="project-error" role="alert"></p><div class="dialog-actions"><button id="project-cancel" type="button" class="secondary">Cancel</button><button type="submit">Add project</button></div></form>
+    <form id="project-form">
+      <span class="eyebrow">WORK WITH YOUR FILES</span><h2 id="project-title">Add a project</h2>
+      <p>Enter a name to create a folder inside Jarvis's projects folder, or choose an existing folder. Adding a project does not grant file access.</p>
+      <div class="project-fields">
+        <div><label for="project-name">Project name</label><input id="project-name" required maxlength="80" placeholder="My project"></div>
+        <div class="project-location"><span class="field-label">Folder (optional)</span>
+          <div class="project-folder-actions"><button id="choose-project-folder" class="secondary" type="button">Choose existing folder…</button><button id="reset-project-folder" class="text-button" type="button" hidden>Use default folder</button></div>
+          <p id="chosen-project-folder" class="selected-path" aria-live="polite">A new folder will be created inside Jarvis\projects.</p>
+        </div>
+      </div>
+      <p id="project-error" role="alert"></p><div class="dialog-actions"><button id="project-cancel" type="button" class="secondary">Cancel</button><button type="submit">Add project</button></div>
+    </form>
   </dialog>
   <dialog id="delete-chat-dialog" aria-labelledby="delete-chat-title">
     <h2 id="delete-chat-title">Delete this chat?</h2>
