@@ -47,6 +47,9 @@ file selections remain resources even when an attached folder already
 covers the same path, or the file is within the main project folder. Only exact
 duplicate file selections are collapsed; contextual visibility is distinct from
 folder access coverage. Overlapping file/folder resources retain separate grants.
+Adding files or folders updates the displayed project's resources without changing
+the chat's selection mode. Inferred chats continue resolving context per message;
+registering an attachment neither pins the chat nor grants file access.
 Project deletion removes only app registrations and leaves physical files and existing
 chats intact. Deleting a chat removes its saved turns and run records; separate
 file-review/rollback records remain available.

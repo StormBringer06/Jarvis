@@ -35,8 +35,12 @@ switched into the current conversation.
 Selected resources stay attached to the project across chats, can be removed
 from the sidebar, and never broaden to a shared parent directory. When used,
 each attached file/folder gets its own task-scoped read permission prompt.
-Adding resources selects that project for the current chat. Registered names
-and the matching tool namespaces are included in the agent's current context,
+Adding resources attaches them to the project currently displayed in the sidebar
+without changing the chat's mode. **Infer from my request** stays dynamic: a later
+message can use general context or another inferred project. A chat with an
+explicit project selected keeps that selection. **General**, and inferred chats
+with no displayed project, require a project before resources can be added.
+Registered names and the matching tool namespaces are included in the agent's current context,
 even if earlier conversation said the main folder was empty. These names are
 registration metadata, not verified file contents. Main-folder listings also
 show the registered attachment inventory; single attached spreadsheets have

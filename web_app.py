@@ -317,8 +317,6 @@ class Application:
                 raise ValueError("Choose files or one folder")
             if paths:
                 memory.add_project_resources(project["id"], paths)
-                # Attaching is an explicit choice of working context, including in a new auto chat.
-                memory.select_session_project(self.session_id, "project", project["id"])
             return self.state()
 
     def remove_resource(self, resource_id, expected_scope=None):

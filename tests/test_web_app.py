@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from langchain_core.messages import AIMessage
 
 from capabilities import Budget, Effect, Policy, ToolRegistry
+from coordinator import TaskResult
 import memory
 from web_app import Application, Job, LocalServer
 
@@ -104,6 +105,8 @@ class WebAppTests(unittest.TestCase):
                 state = self.app.add_resources("files", scope)
             with patch("windows_dialogs.choose_directory", return_value=str(folder)):
                 state = self.app.add_resources("folder", scope)
+            self.assertEqual(state["session"]["selection_mode"], "project")
+            self.assertEqual(state["session"]["project_id"], self.project_id)
             resource = next(item for item in state["active_project"]["resources"]
                             if item["path"] == str(first))
             self.model.invoke.side_effect = [
@@ -119,6 +122,58 @@ class WebAppTests(unittest.TestCase):
             self.assertIn("external reference", result["result"]["text"])
             persisted = memory.list_project_resources(self.project_id)
             self.assertEqual({item["path"] for item in persisted}, {str(first), str(second), str(folder)})
+
+    def test_adding_resources_in_infer_mode_keeps_subsequent_tasks_dynamic(self):
+        other_root = self.root / "other"
+        other_root.mkdir()
+        other_id = memory.register_project("Other", "Another project", other_root)
+        with tempfile.TemporaryDirectory() as external:
+            path = Path(external) / "reference.txt"
+            path.write_text("Attached context", encoding="utf-8")
+            folder = Path(external) / "references"
+            folder.mkdir()
+            for kind in ("files", "folder"):
+                with self.subTest(kind=kind):
+                    memory.save_session_turn(self.app.session_id, self.project_id, "Earlier file work",
+                        TaskResult("general", "answered", "unverified", "Earlier result"))
+                    before = self.app.state()
+                    self.assertEqual(before["session"]["selection_mode"], "auto")
+                    self.assertEqual(before["active_project"]["id"], self.project_id)
+                    scope = {"id": self.app.session_id, "mode": "auto", "project_id": None}
+                    with patch("windows_dialogs.choose_files", return_value=(str(path),)), \
+                            patch("windows_dialogs.choose_directory", return_value=str(folder)):
+                        state = self.app.add_resources(kind, scope)
+                    self.assertEqual(state["session"], before["session"])
+                    expected = str(path if kind == "files" else folder)
+                    self.assertIn(expected, [r["path"] for r in state["active_project"]["resources"]])
+                    self.assertEqual(memory.list_project_resources(other_id), [])
+                    # A general question must not inherit the displayed project's scope.
+                    general = self.start("Explain compound interest")
+                    self.finish(general)
+                    self.assertIsNone(general.project_id)
+                    self.assertEqual(general.events, [])
+                    self.assertIn("No project selected", self.model.invoke.call_args.args[0][1].content)
+                    # Another named project can still be inferred on the next message.
+                    other = self.start("List files in Other")
+                    self.finish(other)
+                    self.assertEqual(other.project_id, other_id)
+                    session = memory.get_session(self.app.session_id)
+                    self.assertEqual(session["selection_mode"], "auto")
+                    self.assertIsNone(session["project_id"])
+                    self.assertEqual(memory.list_project_resources(other_id), [])
+
+    def test_adding_resources_requires_a_displayed_project(self):
+        for mode in ("auto", "general"):
+            with self.subTest(mode=mode):
+                self.app.change("scope", {"mode": mode})
+                with patch("windows_dialogs.choose_files") as files, \
+                        patch("windows_dialogs.choose_directory") as folders:
+                    for kind in ("files", "folder"):
+                        with self.assertRaisesRegex(ValueError, "Choose a project"):
+                            self.app.add_resources(kind)
+                    files.assert_not_called()
+                    folders.assert_not_called()
+                self.assertEqual(memory.get_session(self.app.session_id)["selection_mode"], mode)
 
     def test_attached_resources_reject_linked_scope_roots(self):
         with tempfile.TemporaryDirectory() as external:
@@ -199,12 +254,15 @@ class WebAppTests(unittest.TestCase):
             workbook.save(path)
             workbook.close()
             # Start in automatic mode with a recently used project, as in a new chat.
+            memory.save_session_turn(self.app.session_id, self.project_id, "Earlier file work",
+                TaskResult("general", "answered", "unverified", "Earlier result"))
+            self.app.change("new", {})
             self.app.change("scope", {"mode": "auto"})
-            with patch.object(self.app, "active_project", return_value=memory.get_project(self.project_id)), \
-                    patch("windows_dialogs.choose_files", return_value=(str(path),)):
+            with patch("windows_dialogs.choose_files", return_value=(str(path),)):
                 self.app.add_resources("files")
             state = self.app.state()
-            self.assertEqual(state["session"]["selection_mode"], "project")
+            self.assertEqual(state["session"]["selection_mode"], "auto")
+            self.assertIsNone(state["session"]["project_id"])
             resource = state["active_project"]["resources"][0]
             prefix = f"attached_{resource['id']}"
             calls = []

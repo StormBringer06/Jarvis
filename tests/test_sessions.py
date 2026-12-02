@@ -63,6 +63,18 @@ class SessionTests(unittest.TestCase):
         self.assertIn("Alpha-only", context)
         self.assertNotIn("Beta content", context)
 
+    def test_inferred_file_visibility_uses_project_context_without_granting_access(self):
+        session = ChatSession(self.model)
+        memory.save_session_turn(session.session_id, self.alpha, "Earlier file work", self.reply())
+        for task, expected in [("Can you see the file I attached?", self.alpha),
+                               ("Can you see why the sky looks blue?", None)]:
+            with self.subTest(task=task), patch("sessions.run_task", return_value=self.reply()) as runner:
+                session.run_turn(task)
+                project = runner.call_args.kwargs["project"]
+                self.assertEqual(project["id"] if project else None, expected)
+                self.assertFalse(runner.call_args.kwargs["policy"].project_read_roots)
+                self.assertEqual(memory.get_session(session.session_id)["selection_mode"], "auto")
+
     def test_other_sessions_never_supply_history(self):
         first, second = ChatSession(self.model), ChatSession(self.model)
         first.run_turn("2+2")

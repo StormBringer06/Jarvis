@@ -40,7 +40,7 @@ def needs_project_context(task):
         r"app|application|website|site|code|function|feature|script|module|"
         r"interface|component|page)\b", task, re.I)
     action = re.search(
-        r"\b(?:read|open|inspect|edit|update|change|fix|debug|review|search|"
+        r"\b(?:read|open|inspect|see|edit|update|change|fix|debug|review|search|"
         r"find|list|add|remove|implement|refactor|continue|modify|summari[sz]e)\b", task, re.I)
     reference = re.search(r"\b(?:this|that|it|same|previous|continue)\b", task, re.I)
     return bool((object_mention and action) or (reference and action))
