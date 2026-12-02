@@ -13,6 +13,7 @@
     <button id="new-chat" class="secondary">＋ New chat</button>
     <label for="chats">Your chats</label>
     <select id="chats" aria-label="Resume a chat"></select>
+    <button id="delete-chat" class="text-button" type="button">Delete chat</button>
     <div class="scope-card">
       <label for="scope">Working context</label>
       <select id="scope"><option value="auto">Infer from my request</option><option value="general">General</option></select>
@@ -22,6 +23,7 @@
         <p id="project-root"></p>
         <ul id="project-resources" aria-label="Attached project resources"></ul>
         <div class="resource-actions"><button id="add-files" class="secondary" type="button">＋ Add files</button><button id="add-folder" class="secondary" type="button">＋ Add folder</button></div>
+        <button id="delete-project" class="text-button" type="button">Delete project</button>
       </div>
     </div>
     <div class="sidebar-note"><strong>You stay in control.</strong><p>Jarvis asks before accessing project files, reading web pages or using Git. File changes get their own review.</p><span>Local Ollama · Qwen3 4B</span></div>
@@ -51,6 +53,16 @@
   </dialog>
   <dialog id="project-dialog" aria-labelledby="project-title">
     <form id="project-form"><span class="eyebrow">WORK WITH YOUR FILES</span><h2 id="project-title">Add a project</h2><p>Choose an existing folder with the standard folder picker. Adding it does not grant file access.</p><label for="project-name">Project name</label><input id="project-name" required maxlength="80" placeholder="My project"><button id="choose-project-folder" class="secondary" type="button">Choose folder…</button><p id="chosen-project-folder" class="selected-path">No folder selected</p><p id="project-error" role="alert"></p><div class="dialog-actions"><button id="project-cancel" type="button" class="secondary">Cancel</button><button type="submit">Add project</button></div></form>
+  </dialog>
+  <dialog id="delete-chat-dialog" aria-labelledby="delete-chat-title">
+    <h2 id="delete-chat-title">Delete this chat?</h2>
+    <p>This removes the saved conversation, task records and permission records. Project files are not affected; file-review and rollback records are retained.</p>
+    <div class="dialog-actions"><button id="cancel-delete-chat" class="secondary" type="button">Cancel</button><button id="confirm-delete-chat" type="button">Delete chat</button></div>
+  </dialog>
+  <dialog id="delete-project-dialog" aria-labelledby="delete-project-title">
+    <h2 id="delete-project-title">Delete project?</h2>
+    <p id="delete-project-description"></p>
+    <div class="dialog-actions"><button id="cancel-delete-project" class="secondary" type="button">Cancel</button><button id="confirm-delete-project" type="button">Delete project</button></div>
   </dialog>
 </body>
 </html>

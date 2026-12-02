@@ -102,6 +102,9 @@ def init_database():
                 updated_at TEXT NOT NULL
             )
         """)
+        conn.execute("""CREATE TABLE IF NOT EXISTS ui_permissions (
+            job_id TEXT, session_id TEXT, request_id TEXT, effect TEXT,
+            scope TEXT, decision TEXT, created_at TEXT)""")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS session_turns (
                 session_id TEXT NOT NULL,
@@ -261,6 +264,21 @@ def get_project(project_id):
     return dict(row) if row else None
 
 
+def delete_project(project_id):
+    if type(project_id) is not int or project_id < 1:
+        raise ValueError("Choose a valid project")
+    now = datetime.now(timezone.utc).isoformat()
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone() is None:
+            raise ValueError("Unknown project")
+        conn.execute("DELETE FROM project_resources WHERE project_id=?", (project_id,))
+        conn.execute("""UPDATE chat_sessions SET selection_mode='auto', project_id=NULL, updated_at=?
+            WHERE project_id=?""", (now, project_id))
+        conn.execute("DELETE FROM settings WHERE key='active_project' AND value=?", (str(project_id),))
+        conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+
+
 def set_active_project(project_id):
     if get_project(project_id) is None:
         raise ValueError("Unknown project")
@@ -356,6 +374,22 @@ def list_sessions(limit=20):
         rows = conn.execute("""SELECT s.*, p.name AS project_name FROM chat_sessions s
             LEFT JOIN projects p ON p.id = s.project_id ORDER BY s.updated_at DESC LIMIT ?""", (limit,)).fetchall()
     return [dict(row) for row in rows]
+
+
+def delete_session(session_id):
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM chat_sessions WHERE id=?", (session_id,)).fetchone() is None:
+            raise ValueError("Unknown chat")
+        run_ids = [row[0] for row in conn.execute(
+            "SELECT run_id FROM session_turns WHERE session_id=?", (session_id,))]
+        if run_ids:
+            conn.executemany("DELETE FROM tool_events WHERE run_id=?", [(run_id,) for run_id in run_ids])
+        conn.execute("DELETE FROM session_turns WHERE session_id=?", (session_id,))
+        if run_ids:
+            conn.executemany("DELETE FROM task_runs WHERE id=?", [(run_id,) for run_id in run_ids])
+        conn.execute("DELETE FROM ui_permissions WHERE session_id=?", (session_id,))
+        conn.execute("DELETE FROM chat_sessions WHERE id=?", (session_id,))
 
 
 def _validate_selection(mode, project_id):

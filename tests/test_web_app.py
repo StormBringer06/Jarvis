@@ -126,6 +126,61 @@ class WebAppTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Symbolic links and junctions"):
                     memory.add_project_resources(self.project_id, [external])
 
+    def test_deleting_project_preserves_files_and_chats(self):
+        self.project()
+        job = self.start("2 + 2")
+        self.finish(job)
+        with tempfile.TemporaryDirectory() as external:
+            resource = Path(external) / "reference.txt"
+            resource.write_text("keep this file", encoding="utf-8")
+            memory.add_project_resources(self.project_id, [resource])
+            session_id = self.app.session_id
+            session = memory.get_session(session_id)
+            scope = {"id": session_id, "mode": session["selection_mode"],
+                     "project_id": session["project_id"]}
+
+            state = self.app.delete_project(self.project_id, scope)
+
+            self.assertIsNone(memory.get_project(self.project_id))
+            self.assertEqual(memory.list_project_resources(self.project_id), [])
+            self.assertTrue(self.root.is_dir())
+            self.assertEqual((self.root / "notes.txt").read_text(encoding="utf-8"), "original\n")
+            self.assertEqual(resource.read_text(encoding="utf-8"), "keep this file")
+            self.assertEqual(memory.get_session(session_id)["selection_mode"], "auto")
+            self.assertEqual(state["session"]["id"], session_id)
+            self.assertIsNone(state["active_project"])
+            self.assertEqual([turn["task"] for turn in state["history"]], ["2 + 2"])
+
+    def test_deleting_chat_removes_saved_history_and_opens_a_fresh_chat(self):
+        job = self.start("2 + 2")
+        self.finish(job)
+        old_session_id = self.app.session_id
+        with memory.connect() as conn:
+            run_id = conn.execute("SELECT run_id FROM session_turns WHERE session_id=?",
+                                  (old_session_id,)).fetchone()[0]
+            conn.execute("INSERT INTO tool_events VALUES (?, 99, ?)", (run_id, "{}"))
+            conn.execute("INSERT INTO ui_permissions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         ("job", old_session_id, "request", "project_read", str(self.root),
+                          "denied", "test"))
+        session = memory.get_session(old_session_id)
+        scope = {"id": old_session_id, "mode": session["selection_mode"],
+                 "project_id": session["project_id"]}
+
+        state = self.app.delete_chat(scope)
+
+        self.assertIsNone(memory.get_session(old_session_id))
+        self.assertNotEqual(state["session"]["id"], old_session_id)
+        self.assertEqual(state["session"]["selection_mode"], "auto")
+        self.assertEqual(state["history"], [])
+        self.assertEqual([item["id"] for item in state["sessions"]], [state["session"]["id"]])
+        with memory.connect() as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM session_turns WHERE session_id=?",
+                                           (old_session_id,)).fetchone())
+            self.assertIsNone(conn.execute("SELECT 1 FROM task_runs WHERE id=?", (run_id,)).fetchone())
+            self.assertIsNone(conn.execute("SELECT 1 FROM tool_events WHERE run_id=?", (run_id,)).fetchone())
+            self.assertIsNone(conn.execute("SELECT 1 FROM ui_permissions WHERE session_id=?",
+                                           (old_session_id,)).fetchone())
+
     def test_new_project_and_new_workbook_require_separate_approvals(self):
         from openpyxl import load_workbook
         with tempfile.TemporaryDirectory() as parent:
@@ -516,6 +571,8 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"permission-title", page)
         self.assertIn(b"Add files", page)
+        self.assertIn(b"Delete chat", page)
+        self.assertIn(b"Delete project", page)
         self.assertNotIn(b"Task details", page)
         self.assertNotIn(b"Folder path", page)
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
@@ -530,6 +587,25 @@ class WebAppTests(unittest.TestCase):
         status, _, raw = request("POST", "/api/tasks", data, auth)
         self.assertEqual(status, 202)
         self.finish(self.app.jobs[json.loads(raw)["id"]])
+        state = self.app.state()
+        scope = {"id": state["session"]["id"], "mode": state["session"]["selection_mode"],
+                 "project_id": state["session"]["project_id"]}
+        status, _, raw = request("POST", "/api/delete-chat", {"scope": scope}, auth)
+        self.assertEqual(status, 200)
+        new_state = json.loads(raw)
+        self.assertNotEqual(new_state["session"]["id"], scope["id"])
+        status, _, raw = request("POST", "/api/scope", {
+            "mode": "project", "project": "Fixture",
+        }, auth)
+        self.assertEqual(status, 200)
+        new_state = json.loads(raw)
+        scope = {"id": new_state["session"]["id"], "mode": new_state["session"]["selection_mode"],
+                 "project_id": new_state["session"]["project_id"]}
+        status, _, raw = request("POST", "/api/delete-project", {
+            "project_id": self.project_id, "scope": scope,
+        }, auth)
+        self.assertEqual(status, 200)
+        self.assertIsNone(json.loads(raw)["active_project"])
         self.assertEqual(request("GET", "/../memory.py")[0], 403)
 
 

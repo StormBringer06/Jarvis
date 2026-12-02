@@ -38,7 +38,10 @@ opened automatically.
 `sessions.py` owns persistent chat and next-task grants; `project_selection.py`
 separates automatic conversational project inference from file authorisation.
 `memory.py` stores persistent project resource scopes as distinct files/folders;
-each selected scope still receives its own task-bound read decision.
+each selected scope still receives its own task-bound read decision. Project
+deletion removes only app registrations and leaves physical files and existing
+chats intact. Deleting a chat removes its saved turns and run records; separate
+file-review/rollback records remain available.
 `editing.py` owns immutable edit proposals, review tokens, backups and replacement;
 `edit_tools.py` exposes proposal preparation, while `edit_actions.py` contains
 human-only review/approval/rollback operations.

@@ -1,8 +1,9 @@
 # Temporary local chat app
 
 Double-click the `Jarvis` shortcut (`Jarvis.lnk`) in the Jarvis folder. It starts a hidden local
-server and opens `http://127.0.0.1:8765` in your browser. Running it again reopens
-the existing app. The existing virtual environment and requirements must be
+server and opens `http://127.0.0.1:8765` in your browser. Running it again stops
+the existing Jarvis server before starting a fresh one; an active task will be
+interrupted. The existing virtual environment and requirements must be
 installed. The shortcut calls the environment's Python directly, so no Windows
 Python file association is needed. Run the environment's Python with
 `create_launcher.py` after moving the
@@ -32,6 +33,12 @@ from the sidebar, and never broaden to a shared parent directory. When used,
 each attached file/folder gets its own task-scoped read permission prompt.
 Attached resources are read-only context; reviewed edits and new workbooks are
 limited to the project's main folder.
+
+**Delete project** removes its project/resource registrations from Jarvis without
+deleting any physical files or folders. Existing chats are kept and switched to
+inferred context. **Delete chat** removes the saved conversation, run and
+permission records, then opens a fresh chat; separate file-review and rollback
+records are retained. Both actions require confirmation.
 
 **New chat** starts a separate conversation; **Your chats** resumes an existing
 one. Normal interaction requires no terminal commands.

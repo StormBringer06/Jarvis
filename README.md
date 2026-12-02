@@ -21,7 +21,7 @@ pop-ups. Terminal commands remain available for development and testing.
 | Reviewed text edits | Propose an exact replacement in an existing supported UTF-8 text/source file. |
 | Public web | Search the public web and read explicitly supplied public HTTPS pages after approval. |
 | Local Git | Read status, staged/unstaged diffs and recent commits through a restricted local MCP server. |
-| Projects and conversations | Infer project context, attach files/folders, create projects on request, switch context and resume saved chats. |
+| Projects and conversations | Infer project context, attach files/folders, create or delete projects, switch context, resume or delete saved chats. |
 
 Normal chat uses semantic tool selection: the model chooses from the available
 tools rather than requiring particular spreadsheet request wording. The host

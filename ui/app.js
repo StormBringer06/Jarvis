@@ -14,7 +14,7 @@ async function api(path, body) {
 function error(message = '') { $('#error').textContent = message; $('#error').hidden = !message; }
 function controls(working) {
   busy = working;
-  for (const id of ['send', 'message', 'scope', 'chats', 'new-chat', 'add-project', 'add-files', 'add-folder', 'choose-project-folder', 'project-name']) $('#' + id).disabled = working;
+  for (const id of ['send', 'message', 'scope', 'chats', 'new-chat', 'delete-chat', 'delete-project', 'add-project', 'add-files', 'add-folder', 'choose-project-folder', 'project-name']) $('#' + id).disabled = working;
   for (const button of $('#project-resources').querySelectorAll('button')) button.disabled = working;
   $('#activity').hidden = !working;
 }
@@ -37,6 +37,7 @@ function render() {
   $('#heading').textContent = project ? 'Working with ' + project.name : 'A little help with anything.';
   $('#scope-description').textContent = project ? 'Project context is inferred for this chat. Select another project to pin it.' : 'Jarvis infers when project files are relevant. Choose a project to pin this chat.';
   $('#project-resources-panel').hidden = !project;
+  $('#delete-project').disabled = busy || !project;
   $('#project-root').textContent = project ? project.root_path : '';
   $('#project-resources').replaceChildren(...(project?.resources || []).map(resource => {
     const item = document.createElement('li');
@@ -127,6 +128,25 @@ async function change(path, data) { error(); try { state = await api(path, data)
 $('#new-chat').addEventListener('click', () => change('/api/new', {}));
 $('#chats').addEventListener('change', event => change('/api/resume', {session_id: event.target.value}));
 $('#scope').addEventListener('change', event => { const value = event.target.value; change('/api/scope', {mode: value.startsWith('project:') ? 'project' : value, project: value.startsWith('project:') ? value.slice(8) : null}); });
+$('#delete-chat').addEventListener('click', () => $('#delete-chat-dialog').showModal());
+$('#cancel-delete-chat').addEventListener('click', () => $('#delete-chat-dialog').close());
+$('#confirm-delete-chat').addEventListener('click', async () => {
+  $('#delete-chat-dialog').close();
+  await change('/api/delete-chat', {scope: scopeData()});
+});
+$('#delete-project').addEventListener('click', () => {
+  const project = state.active_project;
+  if (!project) return;
+  $('#delete-project-description').textContent = `Remove ${project.name} from Jarvis? Its files and folders will remain untouched. Existing chats are kept and returned to inferred context.`;
+  $('#delete-project-dialog').dataset.projectId = project.id;
+  $('#delete-project-dialog').showModal();
+});
+$('#cancel-delete-project').addEventListener('click', () => $('#delete-project-dialog').close());
+$('#confirm-delete-project').addEventListener('click', async () => {
+  const projectId = Number($('#delete-project-dialog').dataset.projectId);
+  $('#delete-project-dialog').close();
+  await change('/api/delete-project', {project_id: projectId, scope: scopeData()});
+});
 $('#add-project').addEventListener('click', () => { $('#project-error').textContent = ''; $('#project-dialog').showModal(); });
 $('#project-cancel').addEventListener('click', () => $('#project-dialog').close());
 $('#project-form').addEventListener('submit', async event => {

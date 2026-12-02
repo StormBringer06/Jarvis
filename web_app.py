@@ -204,10 +204,6 @@ class Job:
 class Application:
     def __init__(self, model_factory=None):
         memory.init_database()
-        with memory.connect() as conn:
-            conn.execute("""CREATE TABLE IF NOT EXISTS ui_permissions (
-                job_id TEXT, session_id TEXT, request_id TEXT, effect TEXT,
-                scope TEXT, decision TEXT, created_at TEXT)""")
         self.model_factory = model_factory or self.local_model
         self.lock = threading.RLock()
         self.jobs = {}
@@ -312,6 +308,28 @@ class Application:
             if project is None:
                 raise ValueError("No project is active in this chat")
             memory.remove_project_resource(project["id"], resource_id)
+            return self.state()
+
+    def delete_chat(self, expected_scope=None):
+        with self.lock:
+            self.idle()
+            self._check_scope(expected_scope)
+            memory.delete_session(self.session_id)
+            self.session_id = memory.create_session("Web chat", mode="auto")
+            self.active = None
+            self.jobs = {}
+            return self.state()
+
+    def delete_project(self, project_id, expected_scope=None):
+        with self.lock:
+            self.idle()
+            session = self._check_scope(expected_scope)
+            project = self.active_project(session)
+            if project is None or project["id"] != project_id:
+                raise ValueError("Choose the active project before deleting it")
+            memory.delete_project(project_id)
+            self.active = None
+            self.jobs = {}
             return self.state()
 
     def work(self, job):
@@ -482,6 +500,17 @@ class Handler(BaseHTTPRequestHandler):
                 if type(resource_id) is not int or resource_id < 1:
                     raise ValueError("Choose a valid project resource")
                 return self.send(200, self.server.app.remove_resource(resource_id, data.get("scope")))
+            if path == "/api/delete-chat":
+                if not isinstance(data.get("scope"), dict):
+                    raise ValueError("Refresh the chat before deleting it")
+                return self.send(200, self.server.app.delete_chat(data["scope"]))
+            if path == "/api/delete-project":
+                project_id = data.get("project_id")
+                if type(project_id) is not int or project_id < 1:
+                    raise ValueError("Choose a valid project")
+                if not isinstance(data.get("scope"), dict):
+                    raise ValueError("Refresh the chat before deleting a project")
+                return self.send(200, self.server.app.delete_project(project_id, data["scope"]))
             if path in {"/api/new", "/api/resume", "/api/scope", "/api/register"}:
                 return self.send(200, self.server.app.change(path.removeprefix("/api/"), data))
             match = re.fullmatch(r"/api/tasks/([^/]+)/(decision|cancel)", path)
