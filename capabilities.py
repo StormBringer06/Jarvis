@@ -90,7 +90,7 @@ class Policy:
 
 @dataclass
 class Budget:
-    max_tools: int = 5
+    max_tools: int = 20
     max_models: int = 6
     tools: int = 0
     models: int = 0
