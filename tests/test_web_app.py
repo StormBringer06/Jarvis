@@ -126,6 +126,69 @@ class WebAppTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Symbolic links and junctions"):
                     memory.add_project_resources(self.project_id, [external])
 
+    def test_adding_file_inside_attached_folder_keeps_exact_name_and_file_permission(self):
+        self.project()
+        with tempfile.TemporaryDirectory() as external:
+            folder = Path(external)
+            path = folder / "update.txt.txt"
+            path.write_text("Reference: amber-731", encoding="utf-8")
+            (folder / "sibling.txt").write_text("Outside the file-only grant", encoding="utf-8")
+            with patch("windows_dialogs.choose_directory", return_value=str(folder)):
+                self.app.add_resources("folder")
+            with patch("windows_dialogs.choose_files", return_value=(str(path),)):
+                state = self.app.add_resources("files")
+                # Selecting it twice must not duplicate the file registration.
+                repeated = self.app.add_resources("files")
+            self.assertEqual(len(state["active_project"]["resources"]), 2)
+            self.assertEqual(state["active_project"]["resources"], repeated["active_project"]["resources"])
+            resource = next(r for r in state["active_project"]["resources"] if r["kind"] == "file")
+            name = f"attached_{resource['id']}_read_project_file"
+            calls = []
+            def decide(messages):
+                calls.append(messages)
+                self.assertIn('"relative_path": "update.txt.txt"', messages[1].content)
+                if len(calls) == 1:
+                    return AIMessage(content="", tool_calls=[dict(name=name,
+                        args={"relative_path": "update.txt.txt"}, id="read")])
+                self.assertIn("amber-731", messages[-1].content)
+                return AIMessage(content="The reference is amber-731.")
+            self.model.invoke.side_effect = decide
+            job = self.start("Read the text file I added")
+            request = self.pending(job, "project_read")
+            self.assertEqual(request["scope"], str(path))
+            job.decide(request["id"], True)
+            result = self.finish(job)
+            self.assertEqual(result["result"]["status"], "answered")
+            self.assertIn("amber-731", result["result"]["text"])
+            self.assertEqual([event["scope"] for event in job.events], [str(path)])
+
+    def test_adding_file_inside_main_folder_preserves_explicit_reference(self):
+        self.project()
+        path = self.root / "notes.txt"
+        with patch("windows_dialogs.choose_files", return_value=(str(path),)):
+            state = self.app.add_resources("files")
+        resource = state["active_project"]["resources"][0]
+        self.assertEqual(resource["path"], str(path))
+        self.model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(
+            name=f"attached_{resource['id']}_read_project_file", args={"relative_path": "notes.txt"}, id="read")]),
+            AIMessage(content="The file says original.")]
+        job = self.start("Read the file I added")
+        request = self.pending(job, "project_read")
+        self.assertEqual(request["scope"], str(path))
+        job.decide(request["id"], True)
+        self.assertIn("original", self.finish(job)["result"]["text"])
+
+    def test_adding_folder_after_selected_file_keeps_both_references(self):
+        self.project()
+        with tempfile.TemporaryDirectory() as external:
+            path = Path(external) / "update.txt"
+            path.write_text("Selected file", encoding="utf-8")
+            with patch("windows_dialogs.choose_files", return_value=(str(path),)):
+                self.app.add_resources("files")
+            with patch("windows_dialogs.choose_directory", return_value=external):
+                state = self.app.add_resources("folder")
+            self.assertEqual({r["path"] for r in state["active_project"]["resources"]}, {str(path), external})
+
     def test_empty_main_folder_does_not_hide_attached_workbook(self):
         from openpyxl import Workbook
         with tempfile.TemporaryDirectory() as external:

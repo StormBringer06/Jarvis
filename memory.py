@@ -211,8 +211,8 @@ def _validate_project_resource(path, project_root):
     project_root = resolve_unlinked_path(project_root)
     if resolved == project_root or project_root.is_relative_to(resolved):
         raise ValueError("A resource folder cannot include the project's main folder")
-    if resolved.is_relative_to(project_root):
-        raise ValueError("That file or folder is already inside the project's main folder")
+    if resolved.is_dir() and resolved.is_relative_to(project_root):
+        raise ValueError("That folder is already inside the project's main folder")
     return resolved, "file" if resolved.is_file() else "folder"
 
 
@@ -225,12 +225,14 @@ def add_project_resources(project_id, paths):
     prepared = []
     for path in paths:
         resolved, kind = _validate_project_resource(path, project["root_path"])
-        if any(resolved == item or (item.is_dir() and resolved.is_relative_to(item))
+        # An explicit file selection is useful context even when a registered
+        # folder already covers it. Deduplicating access must not erase that choice.
+        if any(resolved == item or (kind == "folder" and item.is_dir() and resolved.is_relative_to(item))
                for item in known + [item[0] for item in prepared]):
             continue
-        if any(resolved.is_dir() and item.is_relative_to(resolved)
+        if any(kind == "folder" and item.is_dir() and item.is_relative_to(resolved)
                for item in known + [item[0] for item in prepared]):
-            raise ValueError("A selected folder overlaps an existing project resource")
+            raise ValueError("A selected folder overlaps an existing attached folder")
         prepared.append((resolved, kind))
     with connect() as conn:
         conn.executemany("""INSERT OR IGNORE INTO project_resources

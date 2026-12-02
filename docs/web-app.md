@@ -41,8 +41,25 @@ even if earlier conversation said the main folder was empty. These names are
 registration metadata, not verified file contents. Main-folder listings also
 show the registered attachment inventory; single attached spreadsheets have
 their own filename-discovery tool, which never scans sibling files.
+Explicitly selecting a file keeps its exact filename in the inventory even if
+an attached folder already contains it. Files inside the main project folder can
+also be selected as explicit references. Selecting the same path again does not
+duplicate it. File-only read permission does not grant access to the containing
+folder or its other files. Full filenames are preserved, including repeated
+extensions such as `update.txt.txt`; no file is renamed or copied.
 Attached resources are read-only context; reviewed edits and new workbooks are
-limited to the project's main folder.
+limited to the project's main folder. A reference to a file already inside that
+folder does not remove the existing ability to propose a separately approved edit
+through the main-folder tools.
+
+`python -m evaluations.attachment_read` exercises Add folder followed by Add files
+with a temporary text file, then asks the local model to read it despite an earlier
+incorrect chat reply. It checks an unpredictable reference code from the actual
+read result. Native picker selections are fixtures; personal files and the project
+registry are not used.
+The 2 December 2026 live check exhausted the local model's generation allowance
+before dispatching any tool. This remains a model-generation failure, separate
+from the regression-tested attachment registration, inventory and permission flow.
 
 Pickers use Windows' modern [Common Item Dialog](https://learn.microsoft.com/en-us/windows/win32/shell/common-file-dialog)
 with [per-monitor DPI awareness](https://learn.microsoft.com/en-us/windows/win32/hidpi/dpi-awareness-context).

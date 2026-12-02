@@ -42,8 +42,12 @@ each selected scope still receives its own task-bound read decision. Project
 attachment metadata is supplied separately from file evidence through
 `resource_inventory.py`. Main-folder listings include that inventory without
 opening attachments; scope-specific tools inspect the actual resources after
-approval. Single-file discovery never scans the file's parent directory. Project
-deletion removes only app registrations and leaves physical files and existing
+approval. Single-file discovery never scans the file's parent directory. Explicit
+file selections remain resources even when an attached folder already
+covers the same path, or the file is within the main project folder. Only exact
+duplicate file selections are collapsed; contextual visibility is distinct from
+folder access coverage. Overlapping file/folder resources retain separate grants.
+Project deletion removes only app registrations and leaves physical files and existing
 chats intact. Deleting a chat removes its saved turns and run records; separate
 file-review/rollback records remain available.
 `editing.py` owns immutable edit proposals, review tokens, backups and replacement;
