@@ -1,6 +1,6 @@
 # Public web search and page retrieval
 
-Jarvis can search the public web and read explicitly supplied public HTTPS URLs.
+Jarvis can search the public web and read separately approved public HTTPS URLs.
 It uses Python's HTTP/TLS/HTML implementations and Bing's public HTML search
 results, without a paid search API, API key or browser service. Search-result
 pages are not opened automatically; reading one requires a separate exact-URL grant.
@@ -10,7 +10,7 @@ JavaScript rendering, authenticated browsing and form submissions are unsupporte
 
 ```powershell
 # Search the public web; the exact query is the scope of --allow-web.
-.\.venv\Scripts\python.exe main.py --general --allow-web --task "Search the web for Python 3.14 release news"
+.\.venv\Scripts\python.exe main.py --general --allow-web --capability search_web --task "Python 3.14 release news"
 
 # Read a page as deterministic source evidence: zero model calls.
 .\.venv\Scripts\python.exe main.py --general --allow-web --url https://www.python.org/ --task "Read this page"
@@ -31,14 +31,19 @@ next step, but cannot dispatch an unapproved network request. In the web app,
 requestable tools pause for a host permission decision. Project read permission
 grants no web access. For page reads,
 `--allow-web` authorises only the exact URLs explicitly supplied with `--url` or
-in the task. For search, it authorises only the exact query recognised from that
-task. A search-only task needs no `--url`; an unrelated task cannot use the grant.
+in the task. For the explicit `search_web` specialist, `--task` is the complete raw query,
+without an instruction prefix. No recognised phrase grants or enables a search.
+Terminal chat can pre-grant an exact query with `/allow-web --search QUERY`.
 `--url` selects `read_web` by default; choose `--capability general` when
 requesting model synthesis. Workbook and URL options belong in separate tasks.
 
 In the terminal chat, use `/allow-web --search QUERY` before the next task to
 grant one exact query. The local chat app asks separately for the exact query
 before making the search request.
+
+The web host can request a new exact URL/query decision when the model proposes
+one, including a URL found by search. Approval for one URL/query never covers
+another. Invalid/private URLs remain refused.
 
 The general agent chooses whether and when to fetch a page from the task's
 information needs; mentioning a URL does not force a fetch. It appends a trusted
@@ -60,7 +65,7 @@ those local audit records.
 result titles and public HTTPS URLs, and the captured response fingerprint.
 Search results are untrusted data: their links are displayed but never followed
 automatically. Each page must
-be supplied explicitly and approved separately before Jarvis reads it.
+be approved separately before Jarvis reads it.
 
 - HTTPS on port 443 only. Embedded credentials, local/private/special-use addresses,
   encoded hostnames and scoped IP addresses are refused.

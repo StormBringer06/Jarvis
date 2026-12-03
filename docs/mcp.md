@@ -14,9 +14,9 @@ repository's top-level working folder as a project, then run:
 ```
 
 Views are `status`, `diff` (unstaged), `staged`, `log` and `overview`. Overview
-dispatches four tools; the normal five-tool budget still applies. Short requests
-such as `git status`, `git diff staged` and `git log` route automatically.
-Use an explicit view for other wording. Results are Git evidence, not a judgement
+dispatches four tools within the shared twenty-tool budget. Natural requests
+use semantic agent selection; `--git-view` or `--capability inspect_git` selects
+the deterministic specialist. Its default view is status. Results are Git evidence, not a judgement
 that the code works. No tests are run by this capability.
 
 In chat:

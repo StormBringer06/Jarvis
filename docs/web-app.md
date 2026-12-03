@@ -18,14 +18,14 @@ need model inference. The UI adds no packages or paid APIs.
 Write naturally and choose **Send message**, or press Ctrl + Enter. **Infer from
 my request** is the default: general questions stay general, while file-oriented
 requests use a named, recently used, or unambiguous project. Choose a project to
-pin the chat, or mention another project to switch context. **General** disables
+pin the chat. Select Infer mode for dynamic project switching. **General** disables
 project context for that chat.
 
 **Add a project** requires only a name. If no folder is selected, Jarvis creates
 `projects\<name>` inside the Jarvis directory. The form shows the default location;
 **Choose existing folder** selects an existing project folder instead, and
 **Use default folder** clears that selection.
-If you ask Jarvis to create a substantial new artifact such as a budgeting
+If Jarvis proposes a substantial new artefact such as a budgeting
 spreadsheet, Jarvis first asks permission to create a project at the displayed
 destination. It defaults to `Jarvis\projects`; an explicitly supplied existing
 parent folder can override that location. The project is
@@ -40,7 +40,8 @@ without changing the chat's mode. **Infer from my request** stays dynamic: a lat
 message can use general context or another inferred project. A chat with an
 explicit project selected keeps that selection. **General**, and inferred chats
 with no displayed project, require a project before resources can be added.
-Registered names and the matching tool namespaces are included in the agent's current context,
+Registered names and the matching tool namespaces are included when the model
+selects that project for the current request,
 even if earlier conversation said the main folder was empty. These names are
 registration metadata, not verified file contents. Main-folder listings also
 show the registered attachment inventory; single attached spreadsheets have
@@ -157,3 +158,10 @@ For development, use `web_app.py --no-browser --port PORT` and the existing CLI.
 Offline tests use temporary databases, scripted model replies and real HTTP
 requests to check grants, denials, expiry, cancellation, stale prompts, origin
 checks and actual reviewed file replacements.
+
+Infer mode uses a counted semantic context decision, not project-name or action-verb
+matching. The sidebar says **Recent project** for its inferred hint; this does not
+fix the scope of the next message. General and manually selected project modes
+are authoritative. Project creation, public page reads and searches remain
+requestable independently of the words used; each exact operation still needs
+its host approval.

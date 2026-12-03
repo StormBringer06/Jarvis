@@ -45,10 +45,10 @@ Within chat:
 
 Registration grants no file access and does not change selection. The folder must
 exist; names are checked without case distinctions to prevent ambiguous duplicates.
-`/project NAME` pins the conversation; naming a different project in a request
-switches the pin. `/general` excludes project history. `/auto` infers named
-projects and reuses recent context for file-oriented follow-ups; general
-questions use General scope. Ambiguous file tasks ask you to identify a project.
+`/project NAME` pins the conversation until a direct scope change. `/general`
+excludes project history. `/auto` uses the local model to select context per
+message from project metadata and recent request hints. Naming a project inside
+a quotation does not force a switch. Inference shares the execution model budget. Ambiguous file tasks ask you to identify a project.
 
 Returning to a project restores its own recent conversation from this session.
 Other projects, General turns and other sessions are excluded.
@@ -70,7 +70,9 @@ Search the web for current Python release news
 /revoke
 ```
 
-Read grants cover the selected project and its explicitly attached resources;
+One-shot CLI project pre-grants require an explicit `--project NAME`; the model
+cannot choose a root and silently receive a pre-grant. Read grants cover the
+selected project and its explicitly attached resources;
 exact-URL/search-query grants are consumed by the next task, including failed or
 ambiguous tasks. Switching project/mode clears them; resuming never restores
 them. The model, retrieved content and stored conversation cannot issue host

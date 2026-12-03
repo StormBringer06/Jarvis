@@ -13,7 +13,7 @@ from capabilities import Policy, Budget, Effect, ToolRegistry
 from langchain_core.tools import tool
 from coordinator import run_task, choose_capability
 from web_tools import (create_web_tools, fetch_page, fetch_search_results, normalise_url,
-                       normalise_search_query, requested_search_queries, requested_urls,
+                       normalise_search_query, requested_urls,
                        _resolve, _open_response, _public_address)
 
 
@@ -67,10 +67,6 @@ class WebTests(unittest.TestCase):
         self.assertEqual(requested_urls("Read [Example](https://example.com/path)."), ["https://example.com/path"])
 
     def test_search_queries_are_explicit_and_bounded(self):
-        self.assertEqual(requested_search_queries("Search the web for local weather"), ["local weather"])
-        self.assertEqual(requested_search_queries("Find sources about Python 3.14"), ["Python 3.14"])
-        self.assertEqual(requested_search_queries("Search for cats and summarise the results"), ["cats"])
-        self.assertEqual(requested_search_queries("What is web search?"), [])
         self.assertEqual(normalise_search_query("  current   Python news  "), "current Python news")
         with self.assertRaises(ValueError):
             normalise_search_query("x" * 301)
@@ -274,7 +270,7 @@ class WebTests(unittest.TestCase):
 
     def test_coordinator_permission_check_never_calls_network(self):
         with patch("web_tools._resolve") as dns:
-            result = run_task("Read https://example.com/", Mock())
+            result = run_task("Read https://example.com/", Mock(), capability='read_web')
         self.assertEqual(result.status, "needs_permission")
         self.assertEqual(result.model_calls, 0)
         dns.assert_not_called()
@@ -282,7 +278,7 @@ class WebTests(unittest.TestCase):
     def test_coordinator_fetches_without_model_and_records_source(self):
         model = Mock()
         with patch("web_tools._resolve", return_value=(socket.AF_INET, "8.8.8.8")), self.mocked_page():
-            result = run_task("Read https://example.com/", model, policy=Policy(web_read_urls=frozenset([self.url])))
+            result = run_task("Read https://example.com/", model, policy=Policy(web_read_urls=frozenset([self.url])), capability='read_web')
         self.assertEqual((result.status, result.verification), ("completed", "web_evidence"))
         self.assertEqual((result.model_calls, result.tool_calls), (0, 1))
         self.assertIn("Source: https://example.com/", result.text)
@@ -296,14 +292,14 @@ class WebTests(unittest.TestCase):
         self.assertFalse(Policy(web_read_urls=frozenset([self.url])).permits(Effect.EXTERNAL_WRITE))
 
     def test_search_capability_requires_query_specific_permission(self):
-        task = "Search the web for cats"
-        denied = run_task(task, Mock())
+        task = "cats"
+        denied = run_task(task, Mock(), capability="search_web")
         self.assertEqual((denied.status, denied.tool_calls), ("needs_permission", 0))
         policy = Policy(web_search_queries=frozenset(["cats"]))
         with patch("web_tools.fetch_search_results", return_value={
                 "ok": True, "kind": "web_search", "query": "cats", "provider": "Bing",
                 "results": [{"title": "Cats", "url": "https://example.com/"}], "retrieved_at": "now"}):
-            result = run_task(task, Mock(), policy=policy)
+            result = run_task(task, Mock(), policy=policy, capability="search_web")
         self.assertEqual((result.status, result.verification, result.tool_calls),
                          ("completed", "web_search_evidence", 1))
         self.assertIn("https://example.com/", result.text)
@@ -339,9 +335,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual((result.status, result.verification), ("partial", "web_evidence"))
 
     def test_url_routing_and_explicit_url_option(self):
-        self.assertEqual(choose_capability("Read https://example.com/"), "read_web")
+        self.assertEqual(choose_capability("Read https://example.com/"), "general")
         self.assertEqual(choose_capability("Summarise https://example.com/"), "general")
-        self.assertEqual(choose_capability("Search the web for cats"), "search_web")
+        self.assertEqual(choose_capability("Search the web for cats"), "general")
         self.assertEqual(choose_capability("Search the web for cats and summarise the results"), "general")
         self.assertEqual(run_task("Retrieve this page", Mock(), urls=[self.url]).capability, "read_web")
 

@@ -37,8 +37,8 @@ that directory; nested folders are supported. Personal workbooks stay excluded
 from Git by the existing workspace ignore rule.
 
 ```powershell
-# Inspect metadata; a multi-sheet workbook prompts for an exact sheet name.
-.\.venv\Scripts\python.exe main.py --general --task 'Inspect "My Budget.xlsx"'
+# Inspect metadata; specify --sheet to preview a multi-sheet workbook.
+.\.venv\Scripts\python.exe main.py --general --capability inspect_spreadsheet --task 'Inspect "My Budget.xlsx"'
 
 # List sheets without a preview.
 .\.venv\Scripts\python.exe main.py --general --task 'List sheets in "My Budget.xlsx"'

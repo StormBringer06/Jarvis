@@ -27,9 +27,32 @@ class WebAppTests(unittest.TestCase):
         self.model = Mock()
         self.model.bind_tools.return_value = self.model
         self.model.invoke.return_value = AIMessage(content="A local answer.")
+        self.model.select_context.return_value = dict(action="general", project_id=None, text="")
+        self.test_jobs = []
+        original_init = Job.__init__
+        def track_job(job, *args, **kwargs):
+            original_init(job, *args, **kwargs)
+            self.test_jobs.append(job)
+        tracker = patch.object(Job, "__init__", new=track_job)
+        tracker.start()
+        self.addCleanup(tracker.stop)
         self.app = Application(lambda: self.model)
+        self.addCleanup(self.cancel_jobs)
         self.project_id = memory.register_project("Fixture", "Test project", self.root)
         (self.root / "notes.txt").write_text("original\n", encoding="utf-8")
+
+    def cancel_jobs(self):
+        """Approval waiters must finish before the temporary database is released."""
+        jobs = list(self.test_jobs)
+        for job in jobs:
+            if job.status not in {"completed", "failed", "cancelled"}:
+                job.cancel()
+        deadline = time.monotonic() + 3
+        while (any(job.pending is not None for job in jobs)
+               or any(job.status not in {"completed", "failed", "cancelled"} for job in self.app.jobs.values())):
+            if time.monotonic() >= deadline:
+                raise AssertionError("A test worker did not stop before database cleanup")
+            time.sleep(.01)
 
     def wait(self, job, predicate):
         deadline = time.monotonic() + 8
@@ -148,12 +171,14 @@ class WebAppTests(unittest.TestCase):
                     self.assertIn(expected, [r["path"] for r in state["active_project"]["resources"]])
                     self.assertEqual(memory.list_project_resources(other_id), [])
                     # A general question must not inherit the displayed project's scope.
+                    self.model.select_context.return_value = dict(action="general", project_id=None, text="")
                     general = self.start("Explain compound interest")
                     self.finish(general)
                     self.assertIsNone(general.project_id)
                     self.assertEqual(general.events, [])
                     self.assertIn("No project selected", self.model.invoke.call_args.args[0][1].content)
                     # Another named project can still be inferred on the next message.
+                    self.model.select_context.return_value = dict(action="project", project_id=other_id, text="")
                     other = self.start("List files in Other")
                     self.finish(other)
                     self.assertEqual(other.project_id, other_id)
@@ -284,6 +309,7 @@ class WebAppTests(unittest.TestCase):
                 return AIMessage(content="The attached workbook contains the Data worksheet.")
 
             self.model.invoke.side_effect = decide
+            self.model.select_context.return_value = dict(action="project", project_id=self.project_id, text="")
             job = self.start("Can you see the spreadsheet I attached?")
             main = self.pending(job, "project_read")
             job.decide(main["id"], True)
@@ -493,6 +519,30 @@ class WebAppTests(unittest.TestCase):
             self.assertEqual(memory.last_session_project_id(job.session_id),
                              memory.get_project(next(p["id"] for p in memory.list_projects()
                                                      if p["name"] == "Household budget"))["id"])
+
+    def test_approved_project_creation_replaces_the_previous_file_scope(self):
+        self.project()
+        original = (self.root / "notes.txt").read_bytes()
+        with tempfile.TemporaryDirectory() as parent:
+            target = Path(parent) / "Separate notes" / "notes.txt"
+            self.model.invoke.side_effect = [
+                AIMessage(content="", tool_calls=[dict(name="request_new_project",
+                    args={"name": "Separate notes", "parent_path": parent}, id="project")]),
+                AIMessage(content="", tool_calls=[dict(name="propose_new_text_file",
+                    args={"relative_path": "notes.txt", "content": "A new checklist", "content_basis": "generated"}, id="notes")])]
+            job = self.start("I would like a separate place for these notes")
+            creation = self.pending(job, "project_create")
+            job.decide(creation["id"], True)
+            read = self.pending(job, "project_read")
+            self.assertEqual(read["scope"], str(target.parent))
+            job.decide(read["id"], True)
+            write = self.pending(job, "file_write")
+            self.assertFalse(target.exists())
+            job.decide(write["id"], True)
+            result = self.finish(job)
+            self.assertEqual(result["result"]["status"], "completed")
+            self.assertEqual(target.read_text(), "A new checklist")
+        self.assertEqual((self.root / "notes.txt").read_bytes(), original)
 
     def test_new_workbook_approval_never_overwrites_a_new_target(self):
         import re
@@ -725,8 +775,20 @@ class WebAppTests(unittest.TestCase):
         for effect, root in ((Effect.PROJECT_READ, self.root / "other"), (Effect.WORKSPACE_READ, None),
                              (Effect.FILE_WRITE, self.root), (Effect.COMMAND, self.root), (Effect.EXTERNAL_WRITE, None)):
             self.assertFalse(job.authorise(effect, root))
-        self.assertFalse(job.authorise(Effect.NETWORK, url="https://example.com/"))
+        self.assertFalse(job.authorise(Effect.NETWORK, url="https://127.0.0.1/"))
+        self.assertTrue(job.can_request(Effect.NETWORK, url="https://example.com/"))
         self.assertEqual(job.events, [])
+
+    def test_requestable_capabilities_do_not_depend_on_message_phrases(self):
+        for task in ("Hello", "Could you arrange this for me?", "Research a topic", "A standalone request"):
+            with self.subTest(task=task):
+                job = Job(self.app.session_id, task, {})
+                job.bind(None)
+                self.assertTrue(job.can_request(Effect.PROJECT_CREATE))
+                self.assertTrue(job.can_request(Effect.WEB_SEARCH, query="a model-selected query"))
+                self.assertTrue(job.can_request(Effect.NETWORK, url="https://example.com/a-model-selected-page"))
+                self.assertIsNone(job.pending)
+                self.assertEqual(job.events, [])
 
     def test_advertising_tools_never_opens_a_permission_request(self):
         job = Job(self.app.session_id, "Read", {})
@@ -831,7 +893,7 @@ class WebAppTests(unittest.TestCase):
         job.bind(None)
         policy = Policy(workspace_read=False, permission_gate=job)
         registry = ToolRegistry()
-        registry.register(create_web_tools(job.urls)[0], Effect.NETWORK)
+        registry.register(create_web_tools(permission_gate=job)[0], Effect.NETWORK)
         results = []
         with patch("web_tools.fetch_page", side_effect=ValueError("Fixture fetch")) as fetch:
             worker = threading.Thread(target=lambda: results.append(registry.call("read_public_page",
@@ -846,11 +908,11 @@ class WebAppTests(unittest.TestCase):
 
     def test_web_search_requires_query_specific_approval_before_fetch(self):
         from web_tools import create_web_tools
-        job = Job(self.app.session_id, "Search the web for cats", {})
+        job = Job(self.app.session_id, "Help me understand this topic", {})
         job.bind(None)
         policy = Policy(workspace_read=False, permission_gate=job)
         registry = ToolRegistry()
-        registry.register(create_web_tools(job.urls, job.search_queries)[1], Effect.WEB_SEARCH)
+        registry.register(create_web_tools(permission_gate=job)[1], Effect.WEB_SEARCH)
         results = []
         with patch("web_tools.fetch_search_results", side_effect=ValueError("Fixture search")) as search:
             worker = threading.Thread(target=lambda: results.append(registry.call("search_public_web",
@@ -864,6 +926,35 @@ class WebAppTests(unittest.TestCase):
             worker.join(2)
             search.assert_called_once_with("cats")
         self.assertEqual(results[0].status, "failed")
+
+    def test_search_approval_cannot_authorise_a_different_query(self):
+        from web_tools import create_web_tools
+        job = Job(self.app.session_id, "Help with this topic", {})
+        job.bind(None)
+        policy = Policy(workspace_read=False, permission_gate=job)
+        registry = ToolRegistry()
+        registry.register(create_web_tools(permission_gate=job)[1], Effect.WEB_SEARCH)
+        results = []
+        def search():
+            for query in ("first query", "different query"):
+                results.append(registry.call("search_public_web", {"query": query}, policy, Budget()))
+        worker = threading.Thread(target=search, daemon=True)
+        def stop_worker():
+            job.cancel()
+            worker.join(2)
+        self.addCleanup(stop_worker)
+        with patch("web_tools.fetch_search_results", return_value=dict(ok=True, kind="web_search",
+                query="first query", provider="Fixture", retrieved_at="now", results=[])) as fetch:
+            worker.start()
+            first = self.pending(job, "web_search")
+            self.assertEqual(first["scope"], "first query")
+            job.decide(first["id"], True)
+            second = self.pending(job, "web_search")
+            self.assertEqual(second["scope"], "different query")
+            job.decide(second["id"], False)
+            worker.join(2)
+            fetch.assert_called_once_with("first query")
+        self.assertEqual([receipt.status for receipt in results], ["succeeded", "denied"])
 
     def test_real_http_requires_cookie_origin_and_current_scope(self):
         server = LocalServer(0, self.app)

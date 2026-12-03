@@ -54,8 +54,12 @@ function render() {
     ...state.projects.map(p => option('project:' + p.name, p.name)));
   const project = state.active_project;
   $('#scope').value = state.session.selection_mode === 'project' ? 'project:' + project?.name : state.session.selection_mode;
-  $('#heading').textContent = project ? 'Working with ' + project.name : 'A little help with anything.';
-  $('#scope-description').textContent = project ? 'Project context is inferred for this chat. Select another project to pin it.' : 'Jarvis infers when project files are relevant. Choose a project to pin this chat.';
+  $('#heading').textContent = project ? (state.session.selection_mode === 'auto' ? 'Recent project: ' : 'Working with ') + project.name : 'A little help with anything.';
+  $('#scope-description').textContent = state.session.selection_mode === 'auto'
+    ? 'Jarvis selects context for each message. Attachments go to the project shown here.'
+    : state.session.selection_mode === 'project'
+      ? 'This chat uses the selected project. Choose Infer from my request to switch context dynamically.'
+      : 'General context. Select a project or Infer from my request to work with project files.';
   $('#project-resources-panel').hidden = !project;
   $('#delete-project').disabled = busy || !project;
   $('#project-root').textContent = project ? project.root_path : '';

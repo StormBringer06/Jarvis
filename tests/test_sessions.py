@@ -30,6 +30,7 @@ class SessionTests(unittest.TestCase):
         self.model = Mock()
         self.model.bind_tools.return_value = self.model
         self.model.invoke.return_value = AIMessage(content="Acknowledged.")
+        self.model.select_context.return_value = dict(action="general", project_id=None, text="")
 
     def reply(self, text="Saved response"):
         return TaskResult("general", "answered", "unverified", text)
@@ -69,6 +70,8 @@ class SessionTests(unittest.TestCase):
         for task, expected in [("Can you see the file I attached?", self.alpha),
                                ("Can you see why the sky looks blue?", None)]:
             with self.subTest(task=task), patch("sessions.run_task", return_value=self.reply()) as runner:
+                self.model.select_context.return_value = dict(action="project" if expected else "general",
+                    project_id=expected, text="")
                 session.run_turn(task)
                 project = runner.call_args.kwargs["project"]
                 self.assertEqual(project["id"] if project else None, expected)
@@ -128,6 +131,8 @@ class SessionTests(unittest.TestCase):
 
     def test_auto_mode_does_not_leak_project_history_to_unrelated_requests(self):
         session = ChatSession(self.model)
+        self.model.select_context.side_effect = [dict(action="project", project_id=self.alpha, text=""),
+                                                dict(action="general", project_id=None, text="")]
         with patch("sessions.run_task", return_value=self.reply("Alpha history")):
             session.run_turn("Explain Alpha")
         with patch("sessions.run_task", return_value=self.reply()) as runner:
@@ -137,6 +142,7 @@ class SessionTests(unittest.TestCase):
 
     def test_auto_mode_reuses_recent_project_for_file_tasks_in_a_new_chat(self):
         first = ChatSession(self.model)
+        self.model.select_context.return_value = dict(action="project", project_id=self.alpha, text="")
         with patch("sessions.run_task", return_value=self.reply()):
             first.run_turn("Inspect Alpha")
         second = ChatSession(self.model)
@@ -146,16 +152,20 @@ class SessionTests(unittest.TestCase):
 
     def test_auto_mode_ambiguity_executes_nothing(self):
         session = ChatSession(self.model)
-        with patch("sessions.run_task") as runner, self.assertRaisesRegex(ValueError, "Multiple"):
-            session.run_turn("Compare Alpha and Beta")
+        self.model.select_context.return_value = dict(action="clarify", project_id=None, text="Which project should I use?")
+        with patch("sessions.run_task") as runner:
+            result = session.run_turn("Compare Alpha and Beta")
+        self.assertEqual(result.status, "needs_input")
+        self.assertEqual(result.model_calls, 1)
         runner.assert_not_called()
 
-    def test_pinned_chat_switches_projects_when_the_request_names_one(self):
+    def test_pinned_chat_honours_explicit_selection_despite_names_in_the_message(self):
         session = ChatSession(self.model, mode="project", project_id=self.alpha)
         with patch("sessions.run_task", return_value=self.reply()) as runner:
             session.run_turn("Inspect Beta")
-        self.assertEqual(runner.call_args.kwargs["project"]["id"], self.beta)
-        self.assertEqual(memory.get_session(session.session_id)["project_id"], self.beta)
+        self.assertEqual(runner.call_args.kwargs["project"]["id"], self.alpha)
+        self.assertEqual(memory.get_session(session.session_id)["project_id"], self.alpha)
+        self.model.select_context.assert_not_called()
 
     def test_commands_are_host_actions_and_not_model_prompts(self):
         session = ChatSession(self.model)

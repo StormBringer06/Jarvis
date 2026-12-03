@@ -18,10 +18,10 @@ class DiscoveryTests(unittest.TestCase):
         self.project = dict(id=1, name="Fixture", description="Test folder", root_path=str(self.root))
         self.policy = Policy(project_read_roots=frozenset([str(self.root)]))
 
-    def test_exact_reported_request_uses_one_tool_and_no_model(self):
+    def test_explicit_discovery_uses_one_tool_and_no_model(self):
         (self.root / "test.xlsx").write_bytes(b"Not a workbook: discovery must not parse it")
         model = Mock()
-        result = run_task("what spreadsheets can you see", model, project=self.project, policy=self.policy)
+        result = run_task("what spreadsheets can you see", model, project=self.project, policy=self.policy, capability='list_spreadsheets')
         self.assertEqual((result.status, result.verification), ("completed", "file_listing_evidence"))
         self.assertEqual((result.model_calls, result.tool_calls), (0, 1))
         self.assertIn("test.xlsx", result.text)
@@ -31,14 +31,14 @@ class DiscoveryTests(unittest.TestCase):
     def test_natural_listing_variants_and_mixed_requests(self):
         for task in ("What spreadsheets can you see?", "Which workbooks are available?", "List spreadsheets",
                      "Show me the excel files in this project", "Please find all spreadsheet files here."):
-            self.assertEqual(choose_capability(task), "list_spreadsheets", task)
+            self.assertEqual(choose_capability(task), "general", task)
         for task in ("What spreadsheets can you see and then delete them?", "List spreadsheets and edit them",
                      "What spreadsheets should I use?", "Explain spreadsheets", "List sheets in test.xlsx"):
-            self.assertNotEqual(choose_capability(task), "list_spreadsheets", task)
+            self.assertEqual(choose_capability(task), "general", task)
 
     def test_no_permission_means_no_directory_scan(self):
         with patch.object(discovery, "discover_spreadsheets") as scan:
-            result = run_task("what spreadsheets can you see", Mock(), project=self.project, policy=Policy())
+            result = run_task("what spreadsheets can you see", Mock(), project=self.project, policy=Policy(), capability='list_spreadsheets')
         scan.assert_not_called()
         self.assertEqual(result.status, "needs_permission")
         self.assertEqual(result.tool_calls, 0)
@@ -65,7 +65,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(data["files"]), 1)
         self.assertFalse(data["complete"])
         with patch.object(discovery, "MAX_ENTRIES", 0):
-            result = run_task("List spreadsheets", Mock(), project=self.project, policy=self.policy)
+            result = run_task("List spreadsheets", Mock(), project=self.project, policy=self.policy, capability='list_spreadsheets')
         self.assertEqual(result.status, "partial")
         self.assertIn("scanned portion", result.text)
         self.assertIn("incomplete", result.text)
@@ -76,7 +76,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(data["complete"])
 
     def test_empty_folder_has_concrete_listing_evidence(self):
-        result = run_task("List spreadsheets", Mock(), project=self.project, policy=self.policy)
+        result = run_task("List spreadsheets", Mock(), project=self.project, policy=self.policy, capability='list_spreadsheets')
         self.assertEqual(result.status, "completed")
         self.assertIn("No permitted spreadsheet filenames", result.text)
 
@@ -89,13 +89,13 @@ class DiscoveryTests(unittest.TestCase):
     def test_general_workspace_discovery_and_disable_switch(self):
         (self.root / "workspace.xlsx").touch()
         with patch("coordinator.WORKSPACE", self.root):
-            result = run_task("List spreadsheets", Mock(), policy=Policy())
-            denied = run_task("List spreadsheets", Mock(), policy=Policy(workspace_read=False))
+            result = run_task("List spreadsheets", Mock(), policy=Policy(), capability='list_spreadsheets')
+            denied = run_task("List spreadsheets", Mock(), policy=Policy(workspace_read=False), capability='list_spreadsheets')
         self.assertIn("workspace.xlsx", result.text)
         self.assertEqual(denied.status, "needs_permission")
 
     def test_budget_is_still_enforced(self):
-        result = run_task("List spreadsheets", Mock(), project=self.project, policy=self.policy, budget=Budget(max_tools=0))
+        result = run_task("List spreadsheets", Mock(), project=self.project, policy=self.policy, budget=Budget(max_tools=0), capability='list_spreadsheets')
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.receipts[0].status, "denied")
 

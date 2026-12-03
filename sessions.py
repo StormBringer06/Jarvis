@@ -2,11 +2,11 @@
 import shlex
 import argparse
 
-from capabilities import Policy
-from coordinator import run_task, CAPABILITIES
+from capabilities import Budget, Policy
+from coordinator import run_task, CAPABILITIES, TaskResult
 from memory import (create_session, get_session, get_project, list_projects, register_project,
                     select_session_project, save_session_turn, session_history,
-                    list_project_resources, last_session_project_id, recent_project_id)
+                    list_project_resources, last_session_project_id, recent_project_id, context_history)
 from project_selection import resolve_project, resolve_chat_project
 from web_tools import normalise_url, normalise_search_query
 
@@ -76,18 +76,24 @@ class ChatSession:
         explicit = get_project(session["project_id"]) if session["selection_mode"] == "project" else None
         if session["selection_mode"] == "project" and explicit is None:
             raise ValueError("Selected project no longer exists; choose /general or another project")
-        projects = list_projects()
+        projects = [{**item, "resources": list_project_resources(item["id"])} for item in list_projects()]
+        budget = options.pop("budget", None)
+        budget = budget if budget is not None else Budget()
+        policy.report_progress("thinking", "Selecting the context for your request")
         project, error = resolve_chat_project(task, projects, session["selection_mode"], explicit,
-            last_session_project_id(self.session_id) or recent_project_id())
+            last_session_project_id(self.session_id) or recent_project_id(),
+            model=self.model, budget=budget, history=context_history(self.session_id))
         if error:
-            raise ValueError(error)
+            result = TaskResult("general", "needs_input", "unverified", error, model_calls=budget.models)
+            save_session_turn(self.session_id, None, task, result)
+            return result
         if project is not None:
             project["resources"] = list_project_resources(project["id"])
         if permission_gate is not None:
             permission_gate.bind(project)
         project_id = project["id"] if project else None
         history = session_history(self.session_id, project_id)
-        result = run_task(task, self.model, project=project, policy=policy, conversation=history,
+        result = run_task(task, self.model, project=project, policy=policy, conversation=history, budget=budget,
                           session_id=self.session_id, **options)
         gated_project_id = (permission_gate.project_id
                             if permission_gate is not None and permission_gate.project_id is not None
@@ -115,7 +121,7 @@ class ChatSession:
 
 HELP = """/project NAME           Select a project until you switch again
 /general                General scope; project history is excluded
-/auto                   Match project names independently for each task
+/auto                   Infer project context semantically for each task
 /projects               List registered projects and roots
 /register NAME PATH [DESCRIPTION]  Register an existing folder (quote spaces)
 /allow-read             Allow selected-project reads for the next task only

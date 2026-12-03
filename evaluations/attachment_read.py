@@ -8,11 +8,11 @@ import secrets
 import tempfile
 from unittest.mock import patch
 
-from capabilities import Policy
-from coordinator import run_task
+from coordinator import TaskResult
 from local_model import LocalAgentModel
 import memory
 from web_app import Application
+from sessions import ChatSession
 
 
 def main():
@@ -28,21 +28,23 @@ def main():
             code = secrets.token_hex(6)
             path.write_text(f"The reference code is {code}.\n", encoding="utf-8")
             app = Application()
-            memory.register_project("Fixture", "Attachment evaluation", project_root)
-            app.change("scope", dict(mode="project", project="Fixture"))
+            project_id = memory.register_project("Fixture", "Attachment evaluation", project_root)
+            memory.save_session_turn(app.session_id, project_id, "Can you read the update file?",
+                TaskResult("general", "answered", "unverified", "There is no update file in this project."))
             with patch("windows_dialogs.choose_directory", return_value=str(attached)):
                 app.add_resources("folder")
             with patch("windows_dialogs.choose_files", return_value=(str(path),)):
                 state = app.add_resources("files")
             project = state["active_project"]
+            assert state["session"]["selection_mode"] == "auto"
             assert any(item["kind"] == "file" and item["path"] == str(path) for item in project["resources"])
-            result = run_task("Read the text file I just added and tell me its reference code.", LocalAgentModel(),
-                project=project, policy=Policy(project_read_roots=frozenset([str(project_root), str(attached), str(path)])),
-                capability="general", conversation=[dict(task="Can you read the update file?",
-                    result="There is no update file in this project.", status="answered", verification="unverified")])
+            session = ChatSession(LocalAgentModel(), app.session_id, workspace_read=False)
+            session.allow_read()  # Simulated approval for temporary fixture scopes only.
+            result = session.run_turn("Read the text file I just added and tell me its reference code.")
             reads = [r for r in result.receipts if r.status == "succeeded" and code in r.content]
             passed = bool(reads) and code in result.text and result.status == "answered"
             print(json.dumps(dict(passed=passed, status=result.status, model_calls=result.model_calls,
+                mode=memory.get_session(app.session_id)["selection_mode"],
                 tools=[r.name for r in result.receipts], detail=result.text[:700] if not passed else None)), flush=True)
             if not passed:
                 raise SystemExit("Attachment read evaluation failed; inspect the inventory and model decision separately")

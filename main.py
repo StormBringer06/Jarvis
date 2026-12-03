@@ -3,12 +3,12 @@ import argparse
 
 from local_model import LocalAgentModel
 
-from capabilities import Policy
-from coordinator import CAPABILITIES, run_task
+from capabilities import Budget, Policy
+from coordinator import CAPABILITIES, TaskResult, run_task
 from memory import (init_database, list_projects, register_project, list_sessions, save_run,
-                    list_project_resources)
-from web_tools import normalise_url, requested_search_queries, requested_urls
-from project_selection import resolve_project
+                    list_project_resources, recent_project_id)
+from web_tools import normalise_url, normalise_search_query, requested_urls
+from project_selection import resolve_project, resolve_chat_project
 from sessions import ChatSession, chat_loop, print_result
 
 
@@ -72,6 +72,8 @@ def cli():
     if not args.register_project and (args.root or args.description):
         parser.error("--root and --description require --register-project NAME")
     chatting = args.chat or args.session is not None
+    if not chatting and (args.allow_project_read or args.allow_mcp_git) and not args.project:
+        parser.error("CLI project pre-grants require --project NAME; model-inferred context never grants access")
     if chatting and args.task is None and (args.git_view or args.workbook or args.sheet or args.cell_range or args.url or edit_options or args.capability != "auto"):
         parser.error("Use --task with one-turn workbook, URL or capability options when starting chat")
     if (args.workbook or args.sheet or args.cell_range) and args.capability not in {"auto", "inspect_spreadsheet", "propose_spreadsheet_table"}:
@@ -116,20 +118,27 @@ def cli():
     project, error = resolve_project("" if chatting else (task or ""), list_projects(), args.project, args.general)
     if error:
         parser.error(error)
-    if not chatting and args.allow_project_read and project is None:
-        parser.error("--allow-project-read requires a selected project")
-    if not chatting and args.allow_mcp_git and project is None:
-        parser.error("--allow-mcp-git requires a selected project")
+    model = LocalAgentModel(model=args.model)
+    budget = Budget()
+    if not chatting:
+        projects = [{**p, "resources": list_project_resources(p["id"])} for p in list_projects()]
+        project, error = resolve_chat_project(task, projects,
+            "general" if args.general else "project" if args.project else "auto", project,
+            recent_project_id(), model=model, budget=budget)
+        if error:
+            result = TaskResult("general", "needs_input", "unverified", error, model_calls=budget.models)
+            save_run(None, task, result)
+            print_result(result)
+            return
     urls = args.url or requested_urls(task or "")
-    search_queries = requested_search_queries(task or "") if args.allow_web else []
     try:
+        search_queries = [normalise_search_query(task)] if args.allow_web and args.capability == "search_web" and task else []
         web_grants = frozenset(normalise_url(url) for url in urls) if args.allow_web else frozenset()
         search_grants = frozenset(search_queries)
     except ValueError as exc:
         parser.error(str(exc))
     if args.allow_web and not urls and not search_grants:
-        parser.error("--allow-web requires task URLs or a recognised web-search query")
-    model = LocalAgentModel(model=args.model)
+        parser.error("--allow-web requires explicit URLs, or --capability search_web with --task containing the exact query")
     options = dict(capability=args.capability, workbook=args.workbook, sheet=args.sheet,
                    cell_range=args.cell_range, urls=args.url, edit_file=args.edit_file,
                    old_text=args.old_text, new_text=args.new_text, git_view=args.git_view)
@@ -164,7 +173,7 @@ def cli():
                     web_read_urls=web_grants,
                     web_search_queries=search_grants,
                     mcp_git_roots=frozenset([project["root_path"]]) if args.allow_mcp_git else frozenset())
-    result = run_task(task, model, project=project, policy=policy, capability=args.capability,
+    result = run_task(task, model, project=project, policy=policy, capability=args.capability, budget=budget,
                       workbook=args.workbook, sheet=args.sheet, cell_range=args.cell_range, urls=args.url,
                       edit_file=args.edit_file, old_text=args.old_text, new_text=args.new_text, git_view=args.git_view)
     save_run(project["id"] if project else None, task, result)

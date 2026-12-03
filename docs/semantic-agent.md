@@ -9,13 +9,15 @@ Literal arithmetic retains a deterministic shortcut. CLI specialist options
 remain deterministic workflows for direct use and testing. Natural web chat infers workbook and Git actions from the user's
 request, without a tool-specific task-details form. New-project requests use a
 separate host permission and native parent-folder picker before project tools
-become available. Legacy CLI `auto` read shortcuts remain for compatibility;
-`--capability general` exercises the agent loop.
+become available. CLI `auto` uses the agent for natural language; only literal
+arithmetic and explicit specialist options bypass it.
 
 `local_model.py` uses the installed Qwen3 4B through Ollama. Each turn proceeds
 through bounded semantic decisions:
 
-1. Infer the user's objective, then select a tool, answer, clarification or
+1. In inferred scope, choose General, a registered project ID or clarification
+   through a bounded local-model call. Explicit General/project modes bypass this
+   inference. Then infer the user's objective and select a tool, answer, clarification or
    unsupported-capability response in one schema-constrained model decision.
    One action enum contains those response choices and the available tool names;
    there is no separate tool field that could contradict the action.
@@ -28,7 +30,7 @@ through bounded semantic decisions:
 3. Stop immediately when a write proposal is ready. The host presents its full
    review and waits for human approval; the model cannot approve or apply it.
 
-Each selection and each argument-generation call consumes one model-call
+Context inference, each action selection and each argument-generation call consume a model-call
 allowance. No-input tools need no argument call. Tool dispatch consumes the
 existing tool-call allowance.
 Budgets are never reset between phases. Tools remain available after successful
@@ -73,16 +75,23 @@ one counted argument-generation call. The decision schema also asks for a bounde
 account of the objective, actual evidence and next step before the action.
 This field and private reasoning are discarded, never shown as chat replies.
 This changes no base-model installation and adds no paid API.
+Context selection uses a separate single-choice schema, 512 generated tokens and
+no private thinking; its call is still charged to the same six-call allowance.
+The model receives each project's exact choice label, and the host validates the
+returned ID. This prevents contradictory action/ID fields but does not prove the
+context choice correct. See the [architecture review](architecture-review.md)
+for the recorded live successes and remaining misclassification.
 
-Model decisions do not grant permission, expand roots, enable arbitrary URLs or
-register tools. The registry still checks effects and scope at dispatch. Schemas
+Model decisions do not grant permission or register tools. A requested project
+creation, search query or public page must reach its own host approval before
+any side effect. No task-wording rule suppresses these requestable tools. The registry still checks effects and scope at dispatch. Schemas
 reject unknown tools; file/path constraints and the separate exact-byte write
 approval remain in force. Conversation, project metadata and tool contents are
 untrusted reference. The same local model can make mistakes; structured output
 does not certify correctness.
 
-When the task contains an explicit search request and its exact query is
-authorised, the agent can use the public web-search tool. Returned titles and
+The agent can propose a bounded public search query from the task's meaning.
+The host requests approval for that exact query before searching. Returned titles and
 URLs are appended to the answer for attribution. Search results do not grant
 permission to open those pages; each page still needs its own exact-URL approval.
 
@@ -123,3 +132,8 @@ Evaluate model/tool-description changes against these cases;
 do not restore a filename gate to turn a failing evaluation green. Local inference
 on this machine took several minutes per case. No alternative model was installed
 or downloaded for comparison.
+
+The coordinator's system instructions reach both selection and argument generation
+as trusted host instructions. Retrieved content remains untrusted reference. The
+Ollama reasoning option is authoritative; a contradictory `/no_think` message hint
+is no longer appended when private reasoning is enabled.

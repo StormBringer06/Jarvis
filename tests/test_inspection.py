@@ -24,7 +24,7 @@ class InspectionTests(unittest.TestCase):
         self.addCleanup(self.get_project.stop)
 
     def state(self, task="Read main.py and memory.py"):
-        state = main.initial_state(task, 1)
+        state = main.initial_state(task, 1, inspect_sources=True)
         state["project_id"] = 1
         return state
 
@@ -98,6 +98,7 @@ class InspectionTests(unittest.TestCase):
             self.assertEqual(main.inspect_requested_files(state), {})
             self.assertFalse(main.needs_project_inspection(state))
             state["user_request"] = "Inspect main.py"
+            state["inspect_sources"] = True
             self.assertEqual(main.inspect_requested_files(state), {})
         tools.assert_not_called()
         with patch.object(main, "review_llm") as review:
@@ -162,7 +163,7 @@ class InspectionTests(unittest.TestCase):
         with patch.object(main, "llm", model), patch.object(main, "get_recent_tasks", return_value=[]), \
              patch.object(main, "review_llm") as review:
             review.invoke.return_value = main.ReviewDecision(approved=True, feedback="Supported")
-            result = main.app.invoke(main.initial_state("Read main.py and memory.py", 1))
+            result = main.app.invoke(main.initial_state("Read main.py and memory.py", 1, inspect_sources=True))
         self.assertEqual(result["tool_calls"], 2)
         self.assertTrue(result["approved"])
         self.assertIn("Source coverage:", result["result"])

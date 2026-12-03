@@ -7,7 +7,7 @@ def create_project_tool(permission_gate):
     def request_new_project(name: str, description: str = "", parent_path: str = "") -> tuple:
         """Create a named project folder after the host asks for permission.
 
-        Use for a substantial new artifact that should live in its own project,
+        Use for a substantial new artefact that should live in its own project,
         such as a new budget spreadsheet. Leave parent_path empty to use Jarvis/projects.
         Only supply an absolute parent_path when the user explicitly specifies a
         different existing parent folder. Continue the original task after creation.

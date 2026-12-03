@@ -14,15 +14,13 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from capabilities import Effect
-from coordinator import TaskResult, arithmetic_expression
 from edit_actions import perform_edit_action
 from file_results import files_for_runs, open_result
 from editing import review_edit
 import memory
 from sessions import ChatSession
 from tools import WORKSPACE
-from project_selection import requests_new_project
-from web_tools import normalise_url, normalise_search_query, requested_search_queries, requested_urls
+from web_tools import normalise_url, normalise_search_query
 
 STATIC = Path(__file__).with_name("ui")
 READ_EFFECTS = {Effect.PROJECT_READ, Effect.MCP_GIT_READ, Effect.WORKSPACE_READ,
@@ -52,8 +50,6 @@ class Job:
         self.roots = frozenset()
         self.bound = False
         self.project_created = False
-        self.urls = frozenset(normalise_url(url) for url in requested_urls(task))
-        self.search_queries = frozenset(requested_search_queries(task))
 
     def progress(self, stage, message):
         with self.condition:
@@ -77,22 +73,22 @@ class Job:
         if self.cancelled or not self.bound:
             return False
         if effect == Effect.PROJECT_CREATE:
-            return not self.project_created and requests_new_project(self.task)
+            return not self.project_created
         if effect not in READ_EFFECTS:
             return False
         if effect in {Effect.PROJECT_READ, Effect.MCP_GIT_READ}:
             return bool(root and any(str(Path(root).resolve()).casefold() == item.casefold()
                                       for item in self.roots))
         if effect == Effect.WORKSPACE_READ:
-            return self.root is None and not requests_new_project(self.task)
+            return self.root is None
         if effect == Effect.NETWORK:
             try:
-                return bool(self.urls) if url is None else normalise_url(url) in self.urls
+                return True if url is None else bool(normalise_url(url))
             except (TypeError, ValueError):
                 return False
         if effect == Effect.WEB_SEARCH:
             try:
-                return bool(self.search_queries) if query is None else normalise_search_query(query) in self.search_queries
+                return True if query is None else bool(normalise_search_query(query))
             except (TypeError, ValueError):
                 return False
         return False
@@ -171,7 +167,7 @@ class Job:
         return self.decisions[key] and not self.cancelled
 
     def create_project(self, name, description, parent_path=""):
-        if self.cancelled or self.project_created or not requests_new_project(self.task):
+        if self.cancelled or self.project_created:
             raise ValueError("This task cannot create another project")
         parent = memory.project_parent_path(parent_path)
         scope = f"New project: {memory.validate_project_name(name)}\nFolder: {parent / name.strip()}"
@@ -354,7 +350,7 @@ class Application:
     def work(self, job):
         try:
             session = ChatSession(self.model_factory(), job.session_id, workspace_read=False)
-            options = {"capability": "auto" if arithmetic_expression(job.task) else "general"}
+            options = {"capability": "auto"}
             result = session.run_turn(job.task, permission_gate=job, **options)
             # Writes are host actions: fresh review, exact diff, separate human decision.
             proposals = list(dict.fromkeys(r.artifact["proposal_id"] for r in result.receipts

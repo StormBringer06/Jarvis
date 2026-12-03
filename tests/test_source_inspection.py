@@ -54,7 +54,7 @@ class SourceEvidenceTests(unittest.TestCase):
 
     def test_reviewer_rejects_bad_citations_before_asking_model(self):
         call = dict(name="inspect_python_file", args={}, id="1", type="tool_call")
-        state = main.initial_state("Inspect router.py")
+        state = main.initial_state("Inspect router.py", inspect_sources=True)
         state.update(project_id=1, result="Uses SQLite [router.py:999]", messages=[
             AIMessage(content="", tool_calls=[call]), ToolMessage(content="L1: def select_project()",
                 tool_call_id="1", artifact=dict(ok=True, path="router.py", kind="python_structure", lines=[1]))])
@@ -66,7 +66,7 @@ class SourceEvidenceTests(unittest.TestCase):
     def test_source_revision_uses_fresh_evidence_prompt(self):
         from unittest.mock import Mock
         call = dict(name="inspect_python_file", args={}, id="1", type="tool_call")
-        state = main.initial_state("Inspect router.py")
+        state = main.initial_state("Inspect router.py", inspect_sources=True)
         state.update(project_id=1, feedback="Cite the condition", messages=[
             AIMessage(content="", tool_calls=[call]), ToolMessage(content="L1: def select_project()",
                 tool_call_id="1", artifact=dict(ok=True, path="router.py", kind="python_structure", lines=[1])),
@@ -97,7 +97,7 @@ class SourceEvidenceTests(unittest.TestCase):
 
     def test_rejected_explanation_is_replaced_by_actual_source_evidence(self):
         call = dict(name="inspect_python_file", args={}, id="1", type="tool_call")
-        state = main.initial_state("Inspect router.py")
+        state = main.initial_state("Inspect router.py", inspect_sources=True)
         state.update(result="Invented architecture claim", feedback="Unsupported claim", messages=[
             AIMessage(content="", tool_calls=[call]), ToolMessage(content="router.py\nL10: return None",
                 tool_call_id="1", artifact=dict(ok=True, path="router.py", kind="python_structure",

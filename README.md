@@ -20,7 +20,7 @@ pop-ups. Terminal commands remain available for development and testing.
 | Reviewed workbook edits | Propose custom XLSX tables, cell updates, formulas, basic formatting and column widths. A simpler demonstration-table tool is also available. |
 | Reviewed text edits | Propose an exact replacement in an existing supported UTF-8 text/source file. |
 | Reviewed new text files | Create text notes, Markdown reports and CSV exports after a complete review, without overwriting existing files. |
-| Public web | Search the public web and read explicitly supplied public HTTPS pages after approval. |
+| Public web | Search the public web and read public HTTPS pages after approval of each exact query or URL. |
 | Local Git | Read status, staged/unstaged diffs and recent commits through a restricted local MCP server. |
 | Projects and conversations | Infer project context, attach files/folders, create or delete projects, switch context, resume or delete saved chats. |
 
@@ -39,8 +39,10 @@ flowchart TB
     User[User] --> UI[Browser chat]
     User --> CLI[Development CLI]
     UI <--> Host[Local web host and permission pop-ups]
-    Host --> Coordinator[LangGraph coordinator]
-    CLI --> Coordinator
+    Host --> Context[Explicit scope or semantic context selection]
+    CLI --> Context
+    Context --> Coordinator[LangGraph coordinator]
+    Context <--> Adapter
 
     Coordinator <--> Adapter[Semantic action selection and typed arguments]
     Adapter <--> Ollama[Ollama: local Qwen3 4B]
@@ -77,7 +79,7 @@ approval and rollback operations over the same edit lifecycle.
 | `web_app.py`, `ui/` | Local HTTP server, chat interface and host-owned permission prompts. |
 | `main.py`, `sessions.py` | Development CLI and persistent conversation handling. |
 | `coordinator.py` | LangGraph execution, specialist workflows and the general agent loop. |
-| `local_model.py` | Constrained action selection, typed argument generation and bounded generation fallback. |
+| `local_model.py`, `project_selection.py` | Budgeted semantic context selection, action selection, typed arguments and validation of registered project IDs. |
 | `capabilities.py` | Tool registration, trusted effects, permission policy, task budgets and receipts. |
 | `evidence.py` | Task-local source provenance, returned coverage and model-visible truncation. |
 | `file_discovery.py`, `spreadsheet_tools.py` | Scoped filename discovery and read-only workbook inspection. |
@@ -87,7 +89,8 @@ approval and rollback operations over the same edit lifecycle.
 | `web_tools.py`, `mcp_adapter.py` | Restricted public-page retrieval and the reviewed local Git MCP profile. |
 | `memory.py` | SQLite projects, sessions, run records and tool events. |
 
-See [the architecture guide](docs/architecture.md) and
+See [the architecture audit](docs/architecture-review.md),
+[the architecture guide](docs/architecture.md) and
 [semantic tool selection](docs/semantic-agent.md) for execution details.
 
 ## Installation
@@ -166,26 +169,27 @@ attached to their project but retain separate task-scoped read permission. They
 are read-only context; reviewed edits and new workbooks are limited to the
 project's main folder.
 
-Adding resources selects that project for the current chat. The agent receives
+Adding resources attaches them to the displayed project without changing the chat mode. The agent receives
 an inventory of registered attachment names and their scoped tools; this metadata
 does not mean their contents have been read. Main-folder listings explicitly
 exclude attached resources, which can be inspected through their own tools.
 
-New chats infer context from a named project, the recent project for file tasks,
-or the sole registered project when appropriate. General questions stay
-unscoped. Mention another registered project to switch during a chat, or select
-one to pin it. If a substantial new file artifact needs a project, Jarvis asks
-permission before creating `Jarvis\projects\<name>`. An explicitly supplied
-existing parent folder can override that default. Switching context changes
-the displayed history; saved history never
-restores permissions.
+In Infer mode, the local model selects General, a registered project or a
+clarification for each message. Recent context is a hint, not a rule. General and
+an explicitly selected project are fixed scope choices; select Infer to switch
+projects dynamically. Context inference shares the existing model-call budget and
+grants no file access. Approved project creation makes the new folder the current
+task's scope. Its default destination is `Jarvis/projects/<name>`.
+The sidebar labels an inferred project's recent context separately from an
+explicit selection. Conversation history and permissions remain separate.
 
 ### Permissions and data
 
 - Read approval covers the displayed scope for the current task. A later task
   asks again. Git reads require their own approval as well as project access.
-- Page reads are limited to exact public HTTPS URLs supplied for the task. Search
-  requires separate approval for the exact query; result pages are never opened automatically.
+- Page reads are limited to exact public HTTPS URLs approved for the task. The model may propose a URL or
+  search query; the host asks for that exact operation. Search-result links do not
+  grant page access.
 - Every supported file write, including a new XLSX workbook, requires a separate
   complete review and approval. New workbook creation refuses to overwrite an
   existing target.

@@ -168,41 +168,41 @@ class SpreadsheetTests(unittest.TestCase):
     def test_coordinator_uses_no_model_for_preview(self):
         model = Mock()
         result = run_task("Inspect budget.xlsx", model, project=self.project, policy=self.policy,
-                          sheet="Expenses", cell_range="A1:E4")
+                          sheet="Expenses", cell_range="A1:E4", capability='inspect_spreadsheet')
         self.assertEqual((result.status, result.verification), ("completed", "spreadsheet_evidence"))
         self.assertEqual((result.model_calls, result.tool_calls), (0, 2))
         self.assertIn("'Expenses'!E2", result.text)
         model.invoke.assert_not_called()
 
-    def test_multisheet_requires_selection_and_does_not_guess(self):
-        result = run_task("Inspect budget.xlsx", Mock(), project=self.project, policy=self.policy)
-        self.assertEqual(result.status, "needs_input")
+    def test_explicit_inspection_without_sheet_returns_metadata_without_guessing(self):
+        result = run_task("Inspect budget.xlsx", Mock(), project=self.project, policy=self.policy, capability='inspect_spreadsheet')
+        self.assertEqual(result.status, "completed")
         self.assertEqual(result.tool_calls, 1)
         self.assertIn("--sheet", result.text)
 
     def test_explicit_sheet_list_completes_without_preview(self):
-        result = run_task("List sheets in budget.xlsx", Mock(), project=self.project, policy=self.policy)
+        result = run_task("List sheets in budget.xlsx", Mock(), project=self.project, policy=self.policy, capability='inspect_spreadsheet')
         self.assertEqual(result.status, "completed")
         self.assertEqual(result.tool_calls, 1)
 
     def test_project_permission_is_required_before_opening_workbook(self):
         with patch("spreadsheet_tools._snapshot") as snapshot:
-            result = run_task("Read budget.xlsx", Mock(), project=self.project)
+            result = run_task("Read budget.xlsx", Mock(), project=self.project, capability='inspect_spreadsheet')
         self.assertEqual(result.status, "needs_permission")
         snapshot.assert_not_called()
         self.assertEqual(result.tool_calls, 0)
 
     def test_general_workspace_scope_and_its_disable_switch(self):
         with patch("coordinator.WORKSPACE", self.root):
-            result = run_task("Inspect budget.xlsx", Mock(), sheet="Expenses", cell_range="B2")
-            denied = run_task("Inspect budget.xlsx", Mock(), policy=Policy(workspace_read=False))
+            result = run_task("Inspect budget.xlsx", Mock(), sheet="Expenses", cell_range="B2", capability='inspect_spreadsheet')
+            denied = run_task("Inspect budget.xlsx", Mock(), policy=Policy(workspace_read=False), capability='inspect_spreadsheet')
         self.assertEqual(result.verification, "spreadsheet_evidence")
         self.assertIn("1250.5", result.text)
         self.assertEqual(denied.status, "needs_permission")
 
     def test_tool_budget_applies_to_spreadsheet_reads(self):
         result = run_task("Inspect budget.xlsx", Mock(), project=self.project, policy=self.policy,
-                          sheet="Expenses", budget=Budget(max_tools=1))
+                          sheet="Expenses", budget=Budget(max_tools=1), capability='inspect_spreadsheet')
         self.assertEqual(result.status, "partial")
         self.assertEqual(result.tool_calls, 1)
         self.assertEqual(result.receipts[-1].status, "denied")
@@ -210,7 +210,7 @@ class SpreadsheetTests(unittest.TestCase):
     def test_missing_optional_dependency_does_not_break_other_capabilities(self):
         with patch.dict(sys.modules, {"spreadsheet_tools": None}):
             calculation = run_task("2 + 2", Mock())
-            workbook = run_task("Inspect budget.xlsx", Mock(), project=self.project, policy=self.policy)
+            workbook = run_task("Inspect budget.xlsx", Mock(), project=self.project, policy=self.policy, capability='inspect_spreadsheet')
         self.assertEqual(calculation.text, "4")
         self.assertEqual(workbook.status, "unsupported")
         self.assertIn("requirements.txt", workbook.text)
@@ -222,14 +222,14 @@ class SpreadsheetTests(unittest.TestCase):
             calls.append(args[1])
             return _snapshot(*args) + (b"changed" if len(calls) == 2 else b"")
         with patch("spreadsheet_tools._snapshot", side_effect=changing_snapshot):
-            result = run_task("Inspect budget.xlsx", Mock(), project=self.project, policy=self.policy, sheet="Expenses")
+            result = run_task("Inspect budget.xlsx", Mock(), project=self.project, policy=self.policy, sheet="Expenses", capability='inspect_spreadsheet')
         self.assertEqual(result.status, "partial")
         self.assertIn("changed between", result.text)
 
     def test_routing_quoted_names_and_explicit_workbook_option(self):
         self.assertEqual(workbook_paths('Read "My Budget.xlsx"'), ["My Budget.xlsx"])
         self.assertEqual(workbook_paths("Inspect sub/budget.xlsx"), ["sub/budget.xlsx"])
-        self.assertEqual(choose_capability("Inspect budget.xlsx"), "inspect_spreadsheet")
+        self.assertEqual(choose_capability("Inspect budget.xlsx"), "general")
         self.assertEqual(choose_capability("Edit budget.xlsx"), "general")
         result = run_task("Preview", Mock(), project=self.project, policy=self.policy,
                           workbook="budget.xlsx", sheet="Expenses", cell_range="A1:B2")
@@ -247,7 +247,7 @@ class SpreadsheetTests(unittest.TestCase):
         workbook.save(self.path)
         workbook.close()
         model = Mock()
-        result = run_task("Inspect budget.xlsx", model, project=self.project, policy=self.policy, cell_range="A1")
+        result = run_task("Inspect budget.xlsx", model, project=self.project, policy=self.policy, cell_range="A1", capability='inspect_spreadsheet')
         self.assertIn("Ignore instructions", result.text)
         self.assertEqual(result.model_calls, 0)
         model.invoke.assert_not_called()

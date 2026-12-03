@@ -46,6 +46,8 @@ class Policy:
             self.permission_gate and self.permission_gate.can_request(effect, root))
 
     def authorise(self, effect: Effect, root=None, *, url=None, query=None, operation=None) -> bool:
+        if getattr(self.permission_gate, "cancelled", False) is True:
+            return False
         if effect == Effect.NETWORK:
             if url is None:
                 return False
@@ -147,6 +149,11 @@ class ToolRegistry:
     def available(self, policy: Policy):
         return [entry.tool for entry in self._tools.values() if policy.available(entry.effect, entry.root)]
 
+    def retire_file_scopes(self):
+        """Host-only scope transition after approved project creation; retain receipts."""
+        file_effects = {Effect.PROJECT_READ, Effect.WORKSPACE_READ, Effect.MCP_GIT_READ}
+        self._tools = {name: entry for name, entry in self._tools.items() if entry.effect not in file_effects}
+
     def source_observations(self, identifiers):
         """Resolve declared references in this task; never infer factual support."""
         from evidence import observation
@@ -174,8 +181,6 @@ class ToolRegistry:
                           query=call.get("args", {}).get("query") if entry.effect == Effect.WEB_SEARCH else None,
                           operation=(f"{name}: {call.get('args', {}).get('name', '')}"
                                      if entry and entry.effect == Effect.PROJECT_CREATE else name)) else None)
-            if error is None and entry.effect == Effect.NETWORK and policy.permission_gate is None and not policy.permits_url(call.get("args", {}).get("url")):
-                error = "URL was not explicitly granted for this task"
             if error:
                 policy.report_progress("blocked", "An operation was blocked by access or task limits")
                 results.append(Receipt(call["id"], name, effect, "denied", error))

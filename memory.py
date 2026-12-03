@@ -461,6 +461,16 @@ def last_session_project_id(session_id):
     return row[0] if row else None
 
 
+def context_history(session_id):
+    """Only prior user requests and context IDs; never other projects' read results."""
+    with connect() as conn:
+        rows = conn.execute("""SELECT r.task,t.project_id FROM session_turns t
+            JOIN task_runs r ON r.id=t.run_id WHERE t.session_id=?
+            AND r.capability NOT IN ('apply_edit', 'edit_review')
+            ORDER BY t.sequence DESC LIMIT 2""", (session_id,)).fetchall()
+    return [dict(request=task[:300], project_id=project_id) for task, project_id in reversed(rows)]
+
+
 def recent_project_id():
     with connect() as conn:
         row = conn.execute("""SELECT t.project_id FROM session_turns t

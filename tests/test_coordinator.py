@@ -25,7 +25,7 @@ class CoordinatorTests(unittest.TestCase):
 
     def test_calculation_needs_no_planner_reviewer_or_model(self):
         model = Mock()
-        result = run_task("Calculate (125 * 48) + 375. Use the calculator tool and report the result.", model)
+        result = run_task("(125 * 48) + 375", model)
         self.assertEqual(result.text, "6375")
         self.assertEqual((result.status, result.verification), ("completed", "tool_result"))
         self.assertEqual((result.model_calls, result.tool_calls), (0, 1))
@@ -33,7 +33,7 @@ class CoordinatorTests(unittest.TestCase):
         model.bind_tools.assert_not_called()
 
     def test_failed_calculation_is_not_verified(self):
-        result = run_task("Calculate 1 / 0", Mock())
+        result = run_task("1 / 0", Mock())
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.verification, "unverified")
         self.assertFalse(result.receipts[0].artifact["ok"])
@@ -90,8 +90,8 @@ class CoordinatorTests(unittest.TestCase):
     def test_generic_spreadsheet_and_text_requests_are_not_source_tasks(self):
         for task in ("Inspect my spreadsheet", "Summarise notes.txt", "What is a Python dictionary?", "Research cats"):
             self.assertEqual(choose_capability(task), "general")
-        self.assertEqual(choose_capability("Read main.py"), "inspect_source")
-        self.assertEqual(choose_capability("Read coordinator.py. Explain the agent and execute functions."), "inspect_source")
+        self.assertEqual(choose_capability("Read main.py"), "general")
+        self.assertEqual(choose_capability("Read coordinator.py. Explain the agent and execute functions."), "general")
         self.assertEqual(choose_capability("Write a poem about main.py"), "general")
 
     def test_mixed_request_is_not_silently_reduced_to_calculation(self):
@@ -100,14 +100,14 @@ class CoordinatorTests(unittest.TestCase):
     def test_project_selection_does_not_grant_file_access(self):
         model = Mock()
         with patch("coordinator.create_project_tools") as factory:
-            result = run_task("Inspect main.py", model, project=self.project)
+            result = run_task("Inspect main.py", model, project=self.project, capability='inspect_source')
         self.assertEqual(result.status, "needs_permission")
         factory.assert_not_called()
         model.invoke.assert_not_called()
         self.assertEqual(result.tool_calls, 0)
 
     def test_missing_project_requests_clarification_without_model_call(self):
-        result = run_task("Read main.py", Mock())
+        result = run_task("Read main.py", Mock(), capability='inspect_source')
         self.assertEqual(result.status, "needs_input")
         self.assertEqual(result.model_calls, 0)
 
@@ -115,7 +115,7 @@ class CoordinatorTests(unittest.TestCase):
         other = self.root / "other"
         other.mkdir()
         policy = Policy(project_read_roots=frozenset([str(other)]))
-        result = run_task("Read main.py", Mock(), project=self.project, policy=policy)
+        result = run_task("Read main.py", Mock(), project=self.project, policy=policy, capability='inspect_source')
         self.assertEqual(result.status, "needs_permission")
 
     def test_source_evidence_remains_distinct_from_verified_interpretation(self):
@@ -126,7 +126,7 @@ class CoordinatorTests(unittest.TestCase):
         model.invoke.return_value = SourceAnswer(points=[
             SourcePoint(explanation="Returns executor", file="main.py", line=2)], limitations=[])
         result = run_task("Read main.py", model, project=self.project,
-            policy=Policy(project_read_roots=frozenset([str(self.root)])))
+            policy=Policy(project_read_roots=frozenset([str(self.root)])), capability='inspect_source')
         self.assertEqual(result.status, "completed")
         self.assertEqual(result.verification, "source_evidence")
         self.assertIn("[main.py:2]", result.text)
@@ -183,9 +183,9 @@ class CoordinatorTests(unittest.TestCase):
         second = dict(id=2, name="BudgetApp")
         selected, error = resolve_project("Compare Example and BudgetApp", [self.project, second])
         self.assertIsNone(selected)
-        self.assertIn("Multiple", error)
+        self.assertIsNone(error)
         self.assertEqual(resolve_project("capital of France", [self.project]), (None, None))
-        self.assertEqual(resolve_project("Inspect Example", [self.project])[0], self.project)
+        self.assertEqual(resolve_project("", [self.project], explicit="Example")[0], self.project)
 
     def test_audit_history_does_not_become_verified_memory(self):
         database = self.root / "test.db"

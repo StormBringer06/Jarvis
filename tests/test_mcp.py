@@ -133,7 +133,7 @@ class AdapterTests(unittest.TestCase):
     def test_coordinator_denies_without_model_or_server(self):
         model = Mock()
         with patch.object(adapter, "create_git_tools") as factory:
-            result = run_task("git status", model, project={"root_path": str(self.root)}, policy=Policy())
+            result = run_task("git status", model, project={"root_path": str(self.root)}, policy=Policy(), capability='inspect_git')
         self.assertEqual(result.status, "needs_permission")
         self.assertEqual(result.model_calls, 0)
         factory.assert_not_called()

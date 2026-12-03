@@ -79,9 +79,9 @@ selects its read-only tools and limits without accepting arbitrary commands.
 helpers; its old graph is not the CLI runtime. `source_inspection.py` extracts
 Python syntax facts without executing the inspected code.
 
-The coordinator handles explicit arithmetic deterministically, explicit source
-inspection through a specialist, and other requests through a bounded general
-agent. `--capability` can override that initial routing. This is an incremental
+Normal requests use the bounded general agent. Only literal arithmetic syntax
+has a deterministic shortcut; no intent phrases choose specialist workflows.
+Explicit CLI capability/worksheet/URL options can select a fixed specialist. This is an incremental
 coordinator, not a complete planner for arbitrary multi-step tasks.
 
 ## Execution and verification are separate
@@ -124,12 +124,16 @@ permissions. Both advertised tools and actual dispatch are checked against polic
 Project tools additionally constrain paths, extensions, file sizes, and linked
 paths. These are application-level controls, not a hardened OS sandbox.
 
-Project context and permission are distinct. Automatic chats use a named project,
-the most recently used project for file-oriented follow-ups, or the sole registered
-project when the request makes its file context clear. General questions stay
-unscoped; ambiguous file tasks ask the user to identify a project. Naming another
-project switches context mid-chat. `router.py` remains experimental and is not
-used to grant access.
+Project context and permission are distinct. In Infer mode, `project_selection.py`
+asks the local model to choose General, a registered project ID or clarification.
+It uses bounded project/attachment metadata, a recent-project hint and the current
+chat's last two user requests with their context IDs. It does not receive other
+projects' source contents or other chats' conversations. IDs are validated by the
+host, and inference consumes the same model budget as execution. Invalid or
+unfinished decisions ask for clarification; there is no word-matching fallback.
+General and a manually selected project remain fixed until the user changes mode
+or approves creation of a new project. `router.py` and the prototype graph are
+retained only for explicit legacy evaluations, never normal runtime routing.
 
 `--allow-project-read` grants reads only in the selected project root and its
 explicitly attached resource roots for a single task.
@@ -137,8 +141,8 @@ In chat, next-task grants expire after the turn and are cleared on switching or
 resuming; conversation persistence never restores permission.
 General workspace `.txt` and `.xlsx` reads are available without a project and can be disabled
 with `--no-workspace-read`. Workspace files are not exposed when a project is
-selected. Web page reads require `--allow-web` and exact user-supplied URLs; web search
-requires approval for the exact query. Search results do not grant page access.
+selected. CLI web reads require exact pre-grants; the web host can request approval for
+any validated public HTTPS URL or bounded search query proposed by the model. Search results do not grant page access.
 Project selection grants no network access. The web app can request creation of a
 named project; the user must approve its destination before Jarvis creates a child
 folder, defaulting to `Jarvis/projects` when no parent folder is supplied.
@@ -152,12 +156,17 @@ the Git grant and project read grant expire after the next task.
 
 The web app supplies a host-owned permission gate instead of pre-grant flags.
 Requestable tools can be advertised without granting access; specialist checks
-and actual dispatch pause for an explicit decision. Scope is bound to the
-resolved project and user-supplied URLs. Read decisions last only for one task.
+and actual dispatch pause for an explicit decision. File scope is bound to the resolved project. Public URL/query decisions bind to
+the exact validated arguments shown in the popup, not recognised message phrases. Read decisions last only for one task.
 File changes require their own host diff review and approval. The same task
 continues after approval, preserving budgets and receipts.
 
-Per task: at most 20 dispatched tool calls and six model calls, sequentially.
+On approved project creation the host retires old file-tool registrations before
+registering the new root. Old receipts remain evidence but confer no further access.
+Cancellation blocks even pre-granted computation before dispatch.
+
+Per task: at most 20 dispatched tool calls and six model-call attempts, sequentially,
+including context inference, action selection, argument generation and retries.
 An oversized tool batch executes nothing. Rejected calls receive error receipts
 without consuming dispatched-call counts. Model failures do not erase receipts.
 
@@ -168,16 +177,17 @@ From PowerShell in the project directory:
 ```powershell
 .\.venv\Scripts\python.exe main.py --list-capabilities
 .\.venv\Scripts\python.exe main.py --chat
-.\.venv\Scripts\python.exe main.py --task "Calculate (125 * 48) + 375"
+.\.venv\Scripts\python.exe main.py --task "(125 * 48) + 375"
 .\.venv\Scripts\python.exe main.py --general --task "Explain Python dictionaries"
-.\.venv\Scripts\python.exe main.py --project Jarvis --allow-project-read --task "Read main.py, memory.py and router.py and explain routing and memory retrieval"
+.\.venv\Scripts\python.exe main.py --project Jarvis --allow-project-read --capability inspect_source --task "Read main.py, memory.py and router.py and explain routing and memory retrieval"
 .\.venv\Scripts\python.exe main.py --general --workbook "expenses.xlsx" --sheet "Expenses" --range A1:F10 --task "Preview the selected cells"
 .\.venv\Scripts\python.exe main.py --general --allow-web --url https://www.python.org/ --task "Read this page"
 .\.venv\Scripts\python.exe -m unittest discover -s tests -q
 ```
 
-The source command requires Ollama and the installed local model. Arithmetic,
-capability listing, and missing-permission responses do not call the model.
+The source command requires Ollama and the installed local model. Literal
+arithmetic and capability listing need no inference. Explicitly scoped specialist
+permission checks need no model call; Infer mode can spend a context call first.
 The CLI appends local audit logs; regression tests use temporary databases.
 
 ## Expansion order

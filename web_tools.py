@@ -1,4 +1,4 @@
-"""Bounded public HTTPS reads with exact user-supplied URL grants.
+"""Bounded public HTTPS reads with exact host-approved URL grants.
 
 Uses Python's HTTP/TLS/HTML implementations and public Bing HTML search results;
 no paid search API, browser service or API key. Validated DNS addresses are pinned
@@ -21,6 +21,7 @@ import time
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 from langchain_core.tools import tool
+from capabilities import Effect
 import certifi
 
 MAX_BYTES = 512 * 1024
@@ -38,21 +39,6 @@ def normalise_search_query(query: str) -> str:
     if not query or len(query) > 300 or any(ord(char) < 32 or ord(char) == 127 for char in query):
         raise ValueError("Provide a web-search query of 1 to 300 characters")
     return query
-
-
-def requested_search_queries(task: str) -> list[str]:
-    match = re.fullmatch(
-        r"\s*(?:(?:please|can you|could you|would you)\s+)?"
-        r"(?:search(?:\s+(?:the\s+)?(?:web|internet))?(?:\s+for)?|"
-        r"look\s+up|find\s+(?:sources?|information|results?)(?:\s+(?:for|about))?|research)"
-        r"\s+(.+?)(?:\s+and\s+(?:summari[sz]e|explain|compare|review|analyse|analyze)\b.*)?\s*[?.!]*\s*",
-        task, re.I)
-    if not match:
-        return []
-    try:
-        return [normalise_search_query(match[1])]
-    except ValueError:
-        return []
 
 
 def normalise_url(url: str) -> str:
@@ -115,7 +101,7 @@ def _remaining(deadline):
 
 def _resolve(hostname, deadline):
     # System DNS can block beyond socket timeouts. A daemon bounds caller waiting;
-    # one task makes at most four lookups per read and five dispatched tool calls.
+    # Each read has a separate redirect/deadline bound; task dispatch has its own budget.
     output = queue.Queue(maxsize=1)
     def lookup():
         try:
@@ -363,7 +349,7 @@ def render_search_results(data):
     return "\n".join(entries)
 
 
-def create_web_tools(allowed_urls, allowed_queries=()):
+def create_web_tools(allowed_urls=(), allowed_queries=(), *, permission_gate=None):
     granted = frozenset(normalise_url(url) for url in allowed_urls)
     search_grants = frozenset(normalise_search_query(query) for query in allowed_queries)
 
@@ -376,7 +362,7 @@ def create_web_tools(allowed_urls, allowed_queries=()):
         """
         try:
             normalised = normalise_url(url)
-            if normalised not in granted:
+            if normalised not in granted and not (permission_gate and permission_gate.authorise(Effect.NETWORK, url=normalised)):
                 raise ValueError("URL was not explicitly granted for this task")
             data = fetch_page(normalised)
             return render_page(data), data
@@ -388,7 +374,7 @@ def create_web_tools(allowed_urls, allowed_queries=()):
         """Search the public web and return up to ten titles and URLs; never opens results."""
         try:
             normalised = normalise_search_query(query)
-            if normalised not in search_grants:
+            if normalised not in search_grants and not (permission_gate and permission_gate.authorise(Effect.WEB_SEARCH, query=normalised)):
                 raise ValueError("Search query was not explicitly authorised for this task")
             data = fetch_search_results(normalised)
             return render_search_results(data), data

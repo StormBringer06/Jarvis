@@ -37,6 +37,7 @@ class AgentState(TypedDict):
     rejected_tool_calls: int
     budget_exhausted: bool
     project_override: int | None
+    inspect_sources: bool
 
 
 class SourcePoint(BaseModel):
@@ -305,15 +306,8 @@ review_llm = llm.with_structured_output(ReviewDecision, method="json_schema")
 
 
 def needs_project_inspection(state: AgentState) -> bool:
-    request = state["user_request"].lower()
-    # Preserve the existing general-task reader for notes in Jarvis/workspace.
-    if (state["project_id"] is None and "read_file" in request
-            and "project" not in request and "source" not in request):
-        return False
-    return bool(required_source_files(request)) or any(phrase in request for phrase in (
-        "inspect", "read the code", "read main.py", "source files",
-        "source code", "codebase", "actual files", "actual source",
-    ))
+    """The retained test harness uses an explicit mode, never message phrases."""
+    return state.get("inspect_sources", False)
 
 
 def successful_project_reads(messages: list) -> list[dict]:
@@ -508,7 +502,7 @@ workflow.add_edge("finalize", END)
 app = workflow.compile()
 
 
-def initial_state(task: str, project_override: int | None = None) -> AgentState:
+def initial_state(task: str, project_override: int | None = None, *, inspect_sources=False) -> AgentState:
     return {
         "user_request": task,
         "project_id": None,
@@ -523,6 +517,7 @@ def initial_state(task: str, project_override: int | None = None) -> AgentState:
         "rejected_tool_calls": 0,
         "budget_exhausted": False,
         "project_override": project_override,
+        "inspect_sources": inspect_sources,
     }
 
 
