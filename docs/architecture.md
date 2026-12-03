@@ -50,6 +50,10 @@ folder access coverage. Overlapping file/folder resources retain separate grants
 Adding files or folders updates the displayed project's resources without changing
 the chat's selection mode. Inferred chats continue resolving context per message;
 registering an attachment neither pins the chat nor grants file access.
+Attachment requests carry the chat, mode and displayed project ID. If Infer mode
+has resolved to a different project since the page was rendered, the host rejects
+the stale request before opening a picker. It rechecks the destination after the
+picker too. Files/folders attach to the displayed project while Infer stays on.
 Project deletion removes only app registrations and leaves physical files and existing
 chats intact. Deleting a chat removes its saved turns and run records; separate
 file-review/rollback records remain available.
@@ -67,14 +71,14 @@ New text, Markdown and CSV files reuse the no-overwrite creation lifecycle.
 binds launch actions to the current conversation and checks approved bytes.
 Host progress callbacks report coordinator, tool and approval stages without
 exposing private model reasoning or resetting budgets.
-`evidence.py` supplies task-local source observations: scope, observation time,
+`evidence.py` supplies source observations: scope, observation time,
 available source hashes, returned line/cell coverage and separate model-context
 truncation. These describe snapshots, not factual support or current freshness.
 Tool availability follows permissions and scope, not filename mentions or previous
 reads. The agent chooses whether to reuse evidence, inspect a section or refresh
 a source. Repeated reads remain available within the shared budgets.
 New text proposals declare their content basis; source-based/mixed proposals
-require current-task observation IDs. Missing/unknown references
+require observation IDs returned in the current task, including authorised recall results. Missing/unknown references
 return recoverable tool feedback; valid references are stored in the immutable
 proposal and displayed during approval. Empty declarations are allowed for
 supplied or generated content and are explicitly labelled as having no declared
@@ -129,11 +133,40 @@ Retries share the same budget. Chat deletion removes its model events as well as
 run/receipt records; existing rows acquire no fabricated diagnostic history.
 The general agent receives bounded selected-project metadata and summary as
 untrusted reference; past run outputs are not automatically injected as facts.
-Chat additionally supplies two short previous turns from the same session and
-project scope, labelled as potentially mistaken conversational reference.
-Structured source observations are not restored from those excerpts. Reusing a
-snapshot within a task does not grant access; new tool calls still pass policy.
-No persistent source cache or automatic claim-entailment checker is introduced.
+Chat supplies up to twelve same-chat/project turns as potentially mistaken
+reference (bounded storage excerpts: 2,000 request / 4,000 reply characters).
+`context_budget.py` packs recent conversation and source evidence alongside the
+complete instructions, current request, tool catalogue and selected argument
+schema. It reserves generation space and a 1,024-token safety margin. All tool
+names/input names remain available; descriptions can shorten to fit. Recent tool
+evidence and a compact retained-source index take priority over old dialogue.
+Truncated source text carries explicit visible-coverage metadata; full receipts
+remain unchanged. Instructions and the current request are never silently cut.
+A request/schema that cannot fit is rejected with a context-budget explanation.
+
+Prompt sizing is an offline estimate, not an exact Qwen token count: ASCII is
+estimated at two bytes/token and other UTF-8 at one byte/token. No extra tokeniser
+or model is downloaded. Diagnostics record the estimate, context shortening and
+Ollama's actual token usage so this policy can be evaluated. It cannot guarantee
+that an arbitrary model's tokenisation matches the estimate.
+
+`retained_context.py` offers permission-controlled recall tools for original
+source receipts from this chat and selected project only. It queries at most
+60 recent receipt rows and retains at most 20 distinct original observations;
+newer reads supersede older snapshots of the same tool/arguments. Recalled copies,
+assistant prose, proposals and failed calls never become new original sources.
+No second copy of source payloads or new cache database is created.
+
+Recall is model-selected, not automatically injected as file contents. The host
+checks that file/Git scopes still exist in the current registry; removed external
+attachment scopes cannot be recalled. Each recall passes the original effect and
+scope through current-task policy, including exact URL/query checks for public
+web snapshots. Old grants never return. Recall does not open, hash or refresh the
+source. Results retain the original observation time, hash where available and
+partial line/cell coverage, alongside the new recall event. The model chooses
+whether the request needs historical evidence or a fresh read; no message gates
+or fixed read-first sequences are added. These snapshots do not certify truth.
+
 
 ## Permissions
 
@@ -247,3 +280,14 @@ Design references: [LangGraph workflows and agents](https://langchain-ai.github.
 and [MCP architecture](https://modelcontextprotocol.io/specification/2025-11-25/architecture).
 Qwen-specific thinking controls follow the [Qwen3 model documentation](https://qwenlm.github.io/blog/qwen3/);
 unfinished model drafts are reported as partial responses rather than final answers.
+
+## Server lifecycle
+
+The launcher verifies the running installation through an authenticated local
+instance endpoint, then requests shutdown using its session cookie and Origin.
+Shutdown rejects new tasks, cancels pending approvals and waits for dispatched
+operations/model calls to settle before closing the server. It does not forcibly
+terminate a process. If this exceeds the launcher's twenty-second wait, the user
+is told to wait and reopen Jarvis rather than starting a competing server.
+Browser tabs still share the selected chat; stale-scope rejection prevents silent
+attachment redirection, rather than introducing per-tab sessions.

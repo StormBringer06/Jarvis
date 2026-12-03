@@ -1,7 +1,8 @@
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
-import subprocess
+import json
+from unittest.mock import MagicMock
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -15,25 +16,49 @@ LOADER.exec_module(launcher)
 
 
 class LauncherTests(unittest.TestCase):
-    def test_existing_jarvis_server_is_stopped_by_specific_process_id(self):
-        with tempfile.TemporaryDirectory(prefix="Jarvis's-") as temporary:
-            with patch.object(launcher.subprocess, "run",
-                              return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
-                launcher.stop_existing_server(Path(temporary))
+    def responses(self, root):
+        page = MagicMock()
+        page.__enter__.return_value.headers = {"X-Jarvis-UI": "local"}
+        instance = MagicMock()
+        instance.__enter__.return_value.read.return_value = json.dumps({"root": str(root)}).encode()
+        stopped = MagicMock()
+        stopped.__enter__.return_value.status = 202
+        return [page, instance, stopped]
 
-        command = run.call_args.args[0]
-        self.assertEqual(command[:3], ["powershell.exe", "-NoProfile", "-NonInteractive"])
-        self.assertIn("Get-NetTCPConnection -LocalPort 8765", command[-1])
-        self.assertIn("web_app.py", command[-1])
-        self.assertIn("Jarvis''s-", command[-1])
-        self.assertIn("Stop-Process -Id $ownerId", command[-1])
-        self.assertNotIn("taskkill", command[-1].casefold())
+    def test_existing_server_receives_authenticated_graceful_shutdown(self):
+        root = Path("C:/Jarvis")
+        opener = Mock()
+        opener.open.side_effect = self.responses(root)
+        with patch.object(launcher, "ready", side_effect=[True, True, False]), \
+                patch.object(launcher, "build_opener", return_value=opener), \
+                patch.object(launcher.time, "sleep"), patch.object(launcher.subprocess, "run") as terminate:
+            launcher.stop_existing_server(root)
+        request = opener.open.call_args_list[2].args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:8765/api/shutdown")
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("Origin"), "http://127.0.0.1:8765")
+        terminate.assert_not_called()
 
-    def test_launcher_reports_when_port_is_owned_by_another_process(self):
-        result = subprocess.CompletedProcess([], 1, "", "Port 8765 belongs to another process")
-        with patch.object(launcher.subprocess, "run", return_value=result):
-            with self.assertRaisesRegex(RuntimeError, "another process"):
+    def test_another_installation_is_never_stopped(self):
+        opener = Mock()
+        opener.open.side_effect = self.responses(Path("C:/Another Jarvis"))
+        with patch.object(launcher, "ready", return_value=True), \
+                patch.object(launcher, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(RuntimeError, "another Jarvis installation"):
                 launcher.stop_existing_server(Path("C:/Jarvis"))
+        self.assertEqual(opener.open.call_count, 2)
+
+    def test_active_operation_is_not_forcibly_terminated_on_timeout(self):
+        root = Path("C:/Jarvis")
+        opener = Mock()
+        opener.open.side_effect = self.responses(root)
+        with patch.object(launcher, "ready", return_value=True), \
+                patch.object(launcher, "build_opener", return_value=opener), \
+                patch.object(launcher.time, "monotonic", side_effect=[0, 21]), \
+                patch.object(launcher.subprocess, "run") as terminate:
+            with self.assertRaisesRegex(RuntimeError, "finishing an active operation safely"):
+                launcher.stop_existing_server(root)
+        terminate.assert_not_called()
 
     def test_shortcut_restarts_before_launching_the_app(self):
         with tempfile.TemporaryDirectory() as temporary:

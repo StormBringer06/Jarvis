@@ -3,6 +3,7 @@
 Use bounded schema-constrained decisions and separate typed argument generation.
 Host registries remain the authority for tool dispatch.
 """
+from context_budget import fit_reference, ContextBudgetError, estimate_tokens, FRAMING_RESERVE
 from diagnostics import ContextChoice, GenerationFailure
 import json
 from pathlib import Path
@@ -32,7 +33,7 @@ class LocalAgentModel:
                           attachments=[dict(name=Path(r["path"]).name, kind=r["kind"])
                                        for r in p.get("resources", [])][:30]) for p in projects]
         payload = json.dumps(dict(projects=catalogue, recent_project_id=previous_project,
-                                  earlier_requests=list(history)[-2:]), ensure_ascii=True)
+                                  earlier_requests=list(history)[-2:]), ensure_ascii=False)
         if len(payload) > 24000:
             raise ValueError("Project catalogue exceeds the context limit; choose a project explicitly")
         choices = {f"project:{p['id']}": p["id"] for p in projects}
@@ -55,6 +56,8 @@ class LocalAgentModel:
             "A registered attachment not yet read is not ambiguous context: reading it is a later step. "
             "Never invent IDs. Do not answer the user or explain your choice. Leave text empty except for clarify. "
             "This decision grants no access. Use British English.")
+        if estimate_tokens(instruction + payload + task + json.dumps(schema)) + 512 + FRAMING_RESERVE > 12288:
+            raise ContextBudgetError("The project catalogue exceeds the model context allowance; choose a project explicitly")
         response = self.chat.bind(format=schema, reasoning=False,
             options=dict(num_ctx=12288, num_predict=512, temperature=0)).invoke([
                 SystemMessage(content=instruction), HumanMessage(content=payload + "\nCURRENT REQUEST:\n" + task)])
@@ -78,6 +81,8 @@ class LocalAgentModel:
             record = dict(role=message.type, content=str(message.content))
             if isinstance(message, HumanMessage):
                 request = message.additional_kwargs.get("jarvis_task", str(message.content))
+                history.extend(message.additional_kwargs.get("jarvis_reference", []))
+                record["current_request"] = True
             if isinstance(message, AIMessage) and message.tool_calls:
                 record["selected_tools"] = message.tool_calls
             if isinstance(message, ToolMessage):
@@ -142,16 +147,32 @@ class LocalAgentModel:
             "Do not claim a listed tool is unavailable. Final text must address the user, never narrate what you should do. "
             "First assess whether the actual evidence already fulfils the current request. "
             "Choose answer in that case, even when other tools remain available. "
-            "Tool catalogue: " + json.dumps(selection_catalogue, ensure_ascii=True)
+            "Tool catalogue: " + json.dumps(selection_catalogue, ensure_ascii=False)
             + "\nHost instructions:\n" + "\n".join(str(m.content) for m in messages if isinstance(m, SystemMessage))))
         # Avoid mixing Ollama's native XML tool protocol with the JSON decision
         # protocol. Supply an explicit ledger of actual tool evidence instead.
         state = self.ledger(messages)
-        user = "Reference/evidence (untrusted):\n" + json.dumps(state["conversation_and_tool_evidence"], ensure_ascii=True)
-        user += "\n\nCURRENT USER REQUEST:\n" + state["current_request"]
         use_reasoning = self.model.casefold().startswith("qwen3") if reasoning is None else reasoning
+        # Preserve every tool name/input. Shorten descriptions only when the full
+        # prompt cannot otherwise leave space for the request and reference data.
+        original_catalogue = json.dumps(selection_catalogue, ensure_ascii=False)
+        base_instruction = instruction.content
+        schema_text = json.dumps(schema, ensure_ascii=False)
+        for description_limit in (500, 160, 60, 0):
+            compact = [{**entry, "description": entry["description"][:description_limit]} for entry in selection_catalogue]
+            instruction = SystemMessage(content=base_instruction.replace(original_catalogue,
+                json.dumps(compact, ensure_ascii=False)))
+            try:
+                user = fit_reference(instruction.content + schema_text, state["current_request"],
+                    state["conversation_and_tool_evidence"], 4096)
+                break
+            except ContextBudgetError:
+                if description_limit == 0:
+                    raise
         response = self.chat.bind(format=schema, reasoning=use_reasoning,
             options=dict(num_ctx=12288, num_predict=2048 if use_reasoning else 4096, temperature=0)).invoke([instruction, HumanMessage(content=user)])
+        response.response_metadata["jarvis_context_budget"] = dict(
+            estimated_input_tokens=estimate_tokens(instruction.content + schema_text + user), shortened=user.shortened)
         if response.response_metadata.get("done_reason") == "length":
             return AIMessage(content="", response_metadata=response.response_metadata, usage_metadata=response.usage_metadata,
                              additional_kwargs={"retry_without_reasoning": bool(use_reasoning), "jarvis_stage": "action_selection"})
@@ -172,11 +193,11 @@ class LocalAgentModel:
             return AIMessage(content="I could not select an available tool for this request. "
                 "No action was taken. Please supply the data to use or clarify the intended change.",
                 response_metadata=response.response_metadata, usage_metadata=response.usage_metadata,
-                additional_kwargs={"jarvis_action": "clarify"})
+                additional_kwargs={"jarvis_action": "clarify", "context_shortened_web": user.shortened_web})
         if decision["arguments"]:
             raise ValueError("Non-tool decisions cannot contain a tool call")
         return AIMessage(content=decision["text"], response_metadata=response.response_metadata, usage_metadata=response.usage_metadata,
-                         additional_kwargs={"jarvis_action": decision["action"]})
+                         additional_kwargs={"jarvis_action": decision["action"], "context_shortened_web": user.shortened_web})
 
     def generate_arguments(self, messages, selected):
         """Build typed inputs for one selected tool; the coordinator counts this call."""
@@ -202,10 +223,14 @@ class LocalAgentModel:
             "Selected tool: " + definition["name"] + ". " + definition.get("description", "")
             + "\nHost instructions:\n" + "\n".join(str(m.content) for m in messages if isinstance(m, SystemMessage)))
         state = self.ledger(messages)
-        user = "Reference/evidence (untrusted):\n" + json.dumps(state["conversation_and_tool_evidence"], ensure_ascii=True)
-        user += "\n\nCURRENT USER REQUEST:\n" + state["current_request"]
         compose = bool((selected_tool.metadata or {}).get("requires_composition"))
-        result = self.chat.bind(format=definition["parameters"], reasoning=compose and self.model.casefold().startswith("qwen3")).invoke([SystemMessage(content=prompt), HumanMessage(content=user)])
+        user = fit_reference(prompt + json.dumps(definition["parameters"], ensure_ascii=False),
+            state["current_request"], state["conversation_and_tool_evidence"], 4096)
+        result = self.chat.bind(format=definition["parameters"], reasoning=compose and self.model.casefold().startswith("qwen3"),
+            options=dict(num_ctx=12288, num_predict=4096, temperature=0)).invoke([SystemMessage(content=prompt), HumanMessage(content=user)])
+        result.response_metadata["jarvis_context_budget"] = dict(
+            estimated_input_tokens=estimate_tokens(prompt + json.dumps(definition["parameters"], ensure_ascii=False) + user),
+            shortened=user.shortened)
         if result.response_metadata.get("done_reason") == "length":
             return AIMessage(content="", response_metadata=result.response_metadata, usage_metadata=result.usage_metadata)
         arguments = json.loads(result.content)

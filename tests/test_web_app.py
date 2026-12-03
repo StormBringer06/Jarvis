@@ -819,6 +819,75 @@ class WebAppTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.app.start("2+2", {}, expected_scope=old)
 
+    def test_infer_attachment_guard_checks_displayed_project_without_pinning(self):
+        self.app.change("scope", {"mode": "auto"})
+        memory.save_session_turn(self.app.session_id, self.project_id, "Earlier work",
+            TaskResult("general", "answered", "unverified", "Earlier answer"))
+        scope = {"id": self.app.session_id, "mode": "auto", "project_id": None,
+                 "displayed_project_id": self.project_id}
+        beta_root = self.root / "beta"
+        beta_root.mkdir()
+        beta = memory.register_project("Beta", "Another project", beta_root)
+        memory.save_session_turn(self.app.session_id, beta, "New inferred context",
+            TaskResult("general", "answered", "unverified", "New answer"))
+        with patch("windows_dialogs.choose_files") as picker:
+            with self.assertRaisesRegex(ValueError, "another tab"):
+                self.app.add_resources("files", scope)
+        picker.assert_not_called()
+        scope["displayed_project_id"] = beta
+        with patch("windows_dialogs.choose_files", return_value=[str(self.root / "notes.txt")]):
+            state = self.app.add_resources("files", scope)
+        self.assertEqual(state["session"]["selection_mode"], "auto")
+        self.assertIsNone(state["session"]["project_id"])
+        self.assertEqual(state["active_project"]["id"], beta)
+        self.assertEqual(memory.list_project_resources(self.project_id), [])
+        self.assertEqual(memory.list_project_resources(beta)[0]["path"], str(self.root / "notes.txt"))
+
+    def test_shutdown_denies_waiting_permission_and_rejects_new_work(self):
+        self.project()
+        self.script_read()
+        job = self.start()
+        self.pending(job, "project_read")
+        server = LocalServer(0, self.app)
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        server.begin_shutdown()
+        with self.assertRaisesRegex(ValueError, "shutting down"):
+            self.app.start("2+2", {})
+        serving.join(3)
+        self.assertFalse(serving.is_alive())
+        job.worker.join(3)
+        self.assertFalse(job.worker.is_alive())
+        self.assertTrue(job.cancelled)
+        self.assertIsNone(job.pending)
+
+    def test_shutdown_waits_for_in_flight_model_before_closing(self):
+        started, release = threading.Event(), threading.Event()
+        def respond(_messages):
+            started.set()
+            release.wait(5)
+            return AIMessage(content="", tool_calls=[dict(name="calculator", args={"expression": "2+2"}, id="late")])
+        self.model.invoke.side_effect = respond
+        job = self.start("Please calculate an example")
+        self.assertTrue(started.wait(2))
+        server = LocalServer(0, self.app)
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
+        server.begin_shutdown()
+        serving.join(.1)
+        self.assertTrue(serving.is_alive())
+        release.set()
+        serving.join(3)
+        job.worker.join(3)
+        self.assertFalse(serving.is_alive())
+        self.assertFalse(job.worker.is_alive())
+        self.assertEqual(job.result["tool_calls"], 0)
+
     def test_file_change_requires_separate_exact_diff_approval(self):
         self.project()
         self.model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="propose_text_edit",
@@ -1018,6 +1087,13 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIsNone(json.loads(raw)["active_project"])
         self.assertEqual(request("GET", "/../memory.py")[0], 403)
+        self.assertEqual(request("POST", "/api/shutdown", {}, {"Origin": origin, "Content-Type": "application/json"})[0], 403)
+        status, _, raw = request("GET", "/api/instance", headers={"Cookie": cookie})
+        self.assertEqual(status, 200)
+        self.assertEqual(Path(json.loads(raw)["root"]), Path(__file__).resolve().parents[1])
+        self.assertEqual(request("POST", "/api/shutdown", {}, auth)[0], 202)
+        thread.join(3)
+        self.assertFalse(thread.is_alive())
 
 
 if __name__ == "__main__":

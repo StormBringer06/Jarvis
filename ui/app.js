@@ -93,7 +93,7 @@ function render() {
 }
 async function refresh() { state = await api('/api/state'); render(); }
 function scopeData() {
-  return {id: state.session.id, mode: state.session.selection_mode, project_id: state.session.project_id};
+  return {id: state.session.id, mode: state.session.selection_mode, project_id: state.session.project_id, displayed_project_id: state.active_project?.id ?? null};
 }
 function closePermission() { if ($('#permission').open) $('#permission').close(); pendingId = null; }
 function showPermission(request) {

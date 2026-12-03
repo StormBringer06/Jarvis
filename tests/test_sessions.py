@@ -218,9 +218,9 @@ class SessionTests(unittest.TestCase):
             with patch("sessions.run_task", return_value=self.reply("x" * 5000)):
                 session.run_turn(str(number) * 5000)
         history = memory.session_history(session.session_id, None)
-        self.assertEqual(len(history), 2)
-        self.assertLessEqual(len(history[0]["task"]), 300)
-        self.assertLessEqual(len(history[0]["result"]), 600)
+        self.assertEqual(len(history), 4)
+        self.assertLessEqual(len(history[0]["task"]), 2000)
+        self.assertLessEqual(len(history[0]["result"]), 4000)
         self.assertEqual(history[0]["verification"], "unverified")
         with memory.connect() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM task_history").fetchone()[0], 0)

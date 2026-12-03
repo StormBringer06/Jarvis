@@ -16,6 +16,9 @@ def render_source_review(records):
         scope = scope or ("Jarvis workspace" if record.get("effect") == "workspace_read" else "approved public query")
         lines.append(f"  Scope: {scope}")
         lines.append(f"  Observed: {record['observed_at']}")
+        if record.get("retained_from"):
+            original = record["retained_from"]
+            lines.append(f"  Recalled snapshot originally observed: {original['observed_at']} (source not refreshed)")
         if "start_line" in record:
             lines.append(f"  Returned lines: {record['start_line']}-{record['end_line']} of {record['total_lines']}; "
                          + ("complete file" if record.get("complete") else "partial file"))
@@ -50,11 +53,13 @@ def observation(receipt):
         record["returned_cells"] = [cell["cell"] for cell in data["cells"]]
     if data.get("kind") == "python_structure":
         record["selected_lines"] = data.get("lines", [])
+    if data.get("retained_from"):
+        record["retained_from"] = data["retained_from"]
     record["freshness"] = "Snapshot at observation time; current source has not been rechecked"
     return record
 
 
-def model_tool_message(message, limit):
+def model_tool_message(message, limit, *, include_header=True):
     """Bound content once and distinguish source coverage from visible coverage."""
     from records import Receipt
     original = str(message.content)
@@ -68,7 +73,7 @@ def model_tool_message(message, limit):
     visibility = dict(returned_characters=len(original), visible_characters=len(visible),
                       excerpt_truncated=shortened)
     header = ("Source observation (provenance only): " + json.dumps(record, ensure_ascii=True) + "\n"
-              if record else "")
+              if record and include_header else "")
     content = header + visible + ("\n[Excerpt truncated; only the visible excerpt is available]" if shortened else "")
     return message.model_copy(update={"content": content, "additional_kwargs": {
         **message.additional_kwargs, "source_observation": record, "evidence_visibility": visibility}})

@@ -103,16 +103,19 @@ ranking influences a bounded static excerpt, not tool eligibility or permission.
    Browser approval consumes it directly, avoiding a second review/token and
    display-text parsing. CLI rendering remains available; tokens are no longer
    included in saved task text or receipts. Existing approval checks remain.
-4. **Improve context retention deliberately.** Two short turns and a shrinking
-   tool-text budget can omit needed evidence. Any persistent source cache needs
-   explicit scope, version/freshness and renewed-permission rules; copying old
-   assistant prose into trusted memory would be unsound. Tool-catalogue growth
-   also needs token-aware measurement: truncating descriptions and tool results
-   by characters does not guarantee that the whole prompt fits the model context.
-5. **Tighten UI/runtime lifecycle contracts.** The single-process app shares the
-   selected chat between tabs. An inferred sidebar destination can become stale
-   without a mode change. Carrying the displayed destination in attachment
-   requests and adding graceful launcher shutdown would improve predictability.
+4. **Implemented: bounded conversation and source recall.** Complete-prompt
+   budgeting includes catalogue/schema costs, generation allowance and a safety
+   reserve. Recent same-scope conversation and evidence fit within that estimate.
+   Original source receipts supply a bounded same-chat/project index; the model
+   can choose dated recall after renewed scope permission or a fresh source read.
+   Recall preserves version/coverage and never certifies current freshness.
+   Token sizing is explicitly estimated without a downloaded tokeniser; actual
+   Ollama usage and prompt-shortening are also recorded in diagnostics.
+5. **Implemented: displayed-destination guard and graceful shutdown.** Attachment
+   requests carry the displayed project as well as the chat/mode. Stale requests
+   are rejected; attaching files/folders never pins an inferred chat. Authenticated
+   shutdown rejects new work, denies pending approvals and waits for dispatched
+   operations rather than force-killing the process. Tabs still share selection.
 6. **Implemented: diagnostics without reasoning.** Per-run model events record
    stage, selected tool, generation outcome, duration and available token counts
    independently of tool receipts. Context/argument exhaustion, retries and
@@ -122,24 +125,17 @@ ranking influences a bounded static excerpt, not tool eligibility or permission.
    stored in these events. Browser job/history data and live evaluations expose
    these operational records; approval preserves the original inference counters.
 
-Items 1, 4 and 5 remain proposals. Item 1 can evaluate the installed Qwen3 4B
-model alone: it measures context choice, tool choice, typed arguments, final
-output and latency separately. Additional local models are optional comparisons,
-not a requirement or an instruction to download anything.
+Item 1 remains a proposal. It can evaluate the installed Qwen3 4B model alone:
+context choice, tool choice, typed arguments, final output and latency. Additional
+local models are optional comparisons, not an instruction to download anything.
 
-For item 4, a useful next design would retain relevant evidence within a measured
-token budget, including the catalogue's token cost. Each observation would need
-its originating scope, version/hash and coverage. A later task must obtain fresh
-permission before refreshing a file; an old assistant reply must never become a
-trusted source. This can improve follow-up questions without enforcing fixed
-read-first workflows. Retrieval, freshness rules and catalogue selection need
-measurement before implementation.
-
-For item 5, each browser tab should state which chat and displayed project an
-attachment request targets. Infer mode could stay enabled while the host rejects
-a stale destination and asks the tab to refresh. Graceful launcher shutdown should
-stop accepting new work, cancel outstanding approvals and let in-flight operations
-settle safely before exit. These lifecycle changes are not part of this pass.
+Items 4 and 5 were subsequently authorised and implemented. The complete design,
+resource bounds, token-estimation limit and permission/freshness rules are in
+[the architecture guide](architecture.md). Existing source receipts are reused
+without a duplicate cache or a schema migration. No lexical workflow gates were
+added. The local historical-recall evaluation passed: after a temporary source
+changed, the model recalled its earlier unpredictable code in four model calls
+and one recall operation. This is one fixture, not a general reliability claim.
 
 ## Live evaluation findings
 
@@ -180,3 +176,13 @@ non-reasoning retries selected the reader and produced the final answer. The
 stage/token diagnostics expose this cost without revealing private reasoning.
 This is one successful fixture, not a general reliability or performance claim.
 JavaScript syntax and Python compilation checks also passed.
+
+## Context and lifecycle verification
+
+Items 4 and 5 passed **319 offline regression tests**, JavaScript syntax and
+local documentation link/fence checks. Tests cover same-chat/project recall,
+renewed grants, changed/deleted source snapshots, retired scopes, exact cached
+web URL grants, prompt packing and coverage flags, Infer attachment destinations,
+authenticated shutdown, pending approval cancellation and waiting for in-flight
+inference without dispatching a later tool. The live temporary historical-source
+fixture passed in four shared model calls and one recall operation.

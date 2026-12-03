@@ -121,12 +121,18 @@ removed with its run records. The run, receipts, diagnostics and turn commit
 atomically. Existing registry/history rows are preserved. Data stays in the
 ignored local `data/jarvis.db`. Session state never stores permission grants.
 
-The general model receives only the two most recent turns in this session and
-scope: up to 300 request characters and 600 reply characters per turn. They are
-labelled as potentially mistaken reference, not fresh evidence or permission.
-Older turns remain stored but are not automatically retrieved. Source/file tools
-still collect fresh evidence. Previously read content may remain in its project's
-transcript after a grant expires; expiry prevents new reads, not saved history.
+The model can receive up to twelve recent turns from this session and scope,
+with 2,000 request / 4,000 reply character storage excerpts. Complete-prompt
+budgeting decides which records fit, while treating earlier model replies as
+potentially mistaken reference. Full stored transcripts remain accessible in the
+UI. This is not automatic promotion of model prose into verified knowledge.
+
+Original source receipts also provide a bounded retained-source index. The model
+can recall a dated snapshot after renewed scope permission, or choose a normal
+read to refresh it. Recall keeps the original source version and coverage; it
+does not re-open the file or certify freshness. Removed attachment scopes and
+other chats/projects are excluded. Saved history itself remains visible after a
+grant expires; recalling source payloads still passes current-task policy.
 
 This increment provides conversational persistence, not semantic memory,
 multi-user accounts or mid-tool LangGraph checkpoint recovery. Use one

@@ -463,15 +463,15 @@ def save_session_turn(session_id, project_id, task, result):
         conn.execute("UPDATE chat_sessions SET updated_at=? WHERE id=?", (datetime.now(timezone.utc).isoformat(), session_id))
 
 
-def session_history(session_id, project_id, limit=2):
-    """Return only this session's selected-scope turns, oldest first, with small excerpts."""
+def session_history(session_id, project_id, limit=12):
+    """Return up to twelve selected-scope turns; prompt packing controls admission."""
     with connect() as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute("""SELECT r.task, r.result, r.status, r.verification
             FROM session_turns t JOIN task_runs r ON r.id=t.run_id
             WHERE t.session_id=? AND t.project_id IS ? ORDER BY t.sequence DESC LIMIT ?""",
-            (session_id, project_id, min(max(limit, 0), 2))).fetchall()
-    return [dict(task=row["task"][:300], result=row["result"][:600], status=row["status"],
+            (session_id, project_id, min(max(limit, 0), 12))).fetchall()
+    return [dict(task=row["task"][:2000], result=row["result"][:4000], status=row["status"],
                  verification=row["verification"]) for row in reversed(rows)]
 
 
@@ -499,3 +499,32 @@ def recent_project_id():
             JOIN task_runs r ON r.id=t.run_id WHERE t.project_id IS NOT NULL
             ORDER BY r.created_at DESC LIMIT 1""").fetchone()
     return row[0] if row else None
+
+
+def retained_sources(session_id, project_id):
+    """Bounded, same-chat/scope original observations from the existing audit log.
+
+    No assistant replies, proposal tokens or recalled copies become cache entries.
+    Only original source receipts qualify; their versions and partial coverage stay.
+    """
+    from records import Receipt
+    with connect() as conn:
+        rows = conn.execute("""SELECT e.receipt_json FROM tool_events e
+            JOIN session_turns t ON t.run_id=e.run_id
+            WHERE t.session_id=? AND t.project_id IS ? AND length(e.receipt_json)<=128000
+            ORDER BY t.sequence DESC, e.sequence DESC LIMIT 60""", (session_id, project_id)).fetchall()
+    records, seen = [], set()
+    for (raw,) in rows:
+        data = json.loads(raw)
+        artifact = data.get("artifact", {})
+        if (data.get("status") != "succeeded" or not artifact.get("ok")
+                or not artifact.get("observation") or artifact.get("retained_from")):
+            continue
+        identity = (data["name"], json.dumps(data.get("arguments", {}), sort_keys=True))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        records.append(Receipt(**data))
+        if len(records) == 20:
+            break
+    return records

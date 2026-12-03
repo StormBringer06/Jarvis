@@ -113,6 +113,8 @@ class RegisteredTool:
     tool: Any
     effect: Effect
     root: str | None = None
+    permission_url: str | None = None
+    permission_query: str | None = None
 
 
 class ToolRegistry:
@@ -120,22 +122,32 @@ class ToolRegistry:
         self._tools: dict[str, RegisteredTool] = {}
         self.history: list[Receipt] = []
 
-    def register(self, tool, effect: Effect, root: str | None = None):
+    def register(self, tool, effect: Effect, root: str | None = None, *, permission_url=None, permission_query=None):
         if tool.name in self._tools:
             raise ValueError(f"Duplicate tool: {tool.name}")
         if not isinstance(effect, Effect):
             raise ValueError("A trusted effect classification is required")
         if effect in {Effect.PROJECT_READ, Effect.MCP_GIT_READ} and not root:
             raise ValueError("Project tools require a root")
-        self._tools[tool.name] = RegisteredTool(tool, effect, root)
+        self._tools[tool.name] = RegisteredTool(tool, effect, root, permission_url, permission_query)
 
     def available(self, policy: Policy):
         return [entry.tool for entry in self._tools.values() if policy.available(entry.effect, entry.root)]
 
+    def retained_inventory(self):
+        """Metadata only; recalled payloads still require normal dispatch permission."""
+        return [{"tool": entry.tool.name, **item} for entry in self._tools.values()
+                for item in (entry.tool.metadata or {}).get("snapshot_inventory", [])]
+
+    def read_scopes(self):
+        """Host-owned current registrations, for validating retained source scopes."""
+        return [(entry.effect, entry.root) for entry in self._tools.values()]
+
     def retire_file_scopes(self):
         """Host-only scope transition after approved project creation; retain receipts."""
         file_effects = {Effect.PROJECT_READ, Effect.WORKSPACE_READ, Effect.MCP_GIT_READ}
-        self._tools = {name: entry for name, entry in self._tools.items() if entry.effect not in file_effects}
+        self._tools = {name: entry for name, entry in self._tools.items() if entry.effect not in file_effects
+                       and not (entry.tool.metadata or {}).get("retained_context")}
 
     def source_observations(self, identifiers):
         """Resolve declared references in this task; never infer factual support."""
@@ -160,8 +172,8 @@ class ToolRegistry:
                      "Unknown tool" if entry is None else
                      "Permission denied" if not policy.authorise(entry.effect,
                           call.get("args", {}).get("parent_path") if entry.effect == Effect.PROJECT_CREATE else entry.root,
-                          url=call.get("args", {}).get("url") if entry.effect == Effect.NETWORK else None,
-                          query=call.get("args", {}).get("query") if entry.effect == Effect.WEB_SEARCH else None,
+                          url=(entry.permission_url or call.get("args", {}).get("url")) if entry.effect == Effect.NETWORK else None,
+                          query=(entry.permission_query or call.get("args", {}).get("query")) if entry.effect == Effect.WEB_SEARCH else None,
                           operation=(f"{name}: {call.get('args', {}).get('name', '')}"
                                      if entry and entry.effect == Effect.PROJECT_CREATE else name)) else None)
             if error:

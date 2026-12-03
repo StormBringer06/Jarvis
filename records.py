@@ -50,6 +50,8 @@ class ModelDiagnostic:
     output_tokens: int | None = None
     error_type: str | None = None
     retry: bool = False
+    estimated_input_tokens: int | None = None
+    context_shortened: bool = False
 
 
 @dataclass

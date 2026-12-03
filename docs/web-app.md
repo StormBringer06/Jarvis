@@ -2,8 +2,10 @@
 
 Double-click the `Jarvis` shortcut (`Jarvis.lnk`) in the Jarvis folder. It starts a hidden local
 server and opens `http://127.0.0.1:8765` in your browser. Running it again stops
-the existing Jarvis server before starting a fresh one; an active task will be
-interrupted. The existing virtual environment and requirements must be
+the existing Jarvis server gracefully before starting a fresh one. Pending
+permissions are denied and new work is blocked; an operation already dispatched
+is allowed to settle. The launcher never force-kills it. If shutdown takes more
+than twenty seconds, it asks you to wait and reopen Jarvis. The existing virtual environment and requirements must be
 installed. The shortcut calls the environment's Python directly, so no Windows
 Python file association is needed. Run the environment's Python with
 `create_launcher.py` after moving the
@@ -32,6 +34,9 @@ parent folder can override that location. The project is
 switched into the current conversation.
 
 **Add files** opens a multi-select file picker; **Add folder** attaches one folder.
+They attach to the project displayed when the request was sent. Infer mode stays
+in Infer mode. If the displayed destination changed behind the scenes, a stale
+request is rejected and the page refreshes instead of attaching to another project.
 Selected resources stay attached to the project across chats, can be removed
 from the sidebar, and never broaden to a shared parent directory. When used,
 each attached file/folder gets its own task-scoped read permission prompt.
@@ -168,3 +173,12 @@ fix the scope of the next message. General and manually selected project modes
 are authoritative. Project creation, public page reads and searches remain
 requestable independently of the words used; each exact operation still needs
 its host approval.
+
+## Follow-up context
+
+Jarvis can select a recall tool for an earlier source snapshot in this chat and
+project. It asks for the relevant source permission again for a later task.
+Recalling shows historical evidence, not a fresh read; the original timestamp,
+version/hash and coverage are retained. The model can instead choose a normal
+read when current information is needed. Earlier assistant replies remain
+unverified conversational reference. No request wording forces either choice.

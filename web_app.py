@@ -216,6 +216,7 @@ class Application:
         self.lock = threading.RLock()
         self.jobs = {}
         self.active = None
+        self.closing = False
         self.session_id = memory.create_session("Web chat", mode="auto")
 
     @staticmethod
@@ -224,6 +225,8 @@ class Application:
         return LocalAgentModel()
 
     def idle(self):
+        if self.closing:
+            raise ValueError("Jarvis is shutting down; wait before reopening it")
         if self.active and self.active.status not in {"completed", "failed", "cancelled"}:
             raise ValueError("Finish or stop the current task before changing chats or projects")
 
@@ -243,6 +246,9 @@ class Application:
         session = memory.get_session(self.session_id)
         expected = {"id": self.session_id, "mode": session["selection_mode"],
                     "project_id": session["project_id"]}
+        if expected_scope is not None and "displayed_project_id" in expected_scope:
+            displayed = self.active_project(session)
+            expected["displayed_project_id"] = displayed["id"] if displayed else None
         if expected_scope is not None and expected_scope != expected:
             raise ValueError("The chat or project changed in another tab. Refresh before continuing.")
         return session
@@ -262,7 +268,7 @@ class Application:
             diagnostics = {}
             for event in memory.session_model_events(self.session_id):
                 diagnostics.setdefault(event["run_id"], []).append(event)
-            return dict(session=session, sessions=memory.list_sessions(), projects=memory.list_projects(),
+            return dict(closing=self.closing, session=session, sessions=memory.list_sessions(), projects=memory.list_projects(),
                         active_project=project,
                         history=[{**dict(row), "result": display_text(row["result"]), "files": files.get(row["id"], []), "diagnostics": diagnostics.get(row["id"], [])} for row in reversed(rows)],
                         active_job=self.active.id if self.active else None)
@@ -283,7 +289,8 @@ class Application:
                     AND NOT EXISTS (SELECT 1 FROM session_turns WHERE session_id=?)""",
                     (task.strip()[:60], self.session_id, self.session_id))
             self.jobs[job.id] = self.active = job
-            threading.Thread(target=self.work, args=(job,), daemon=True).start()
+            job.worker = threading.Thread(target=self.work, args=(job,), daemon=True)
+            job.worker.start()
             return job.snapshot()
 
     def pick_project_folder(self, expected_scope=None):
@@ -315,6 +322,10 @@ class Application:
             else:
                 raise ValueError("Choose files or one folder")
             if paths:
+                self._check_scope(expected_scope)
+                current = self.active_project(memory.get_session(self.session_id))
+                if current is None or current["id"] != project["id"]:
+                    raise ValueError("The displayed project changed. Refresh before attaching resources.")
                 memory.add_project_resources(project["id"], paths)
             return self.state()
 
@@ -349,6 +360,19 @@ class Application:
             self.active = None
             self.jobs = {}
             return self.state()
+
+    def stop_work(self):
+        """Reject new work, deny pending approvals and settle dispatched operations."""
+        with self.lock:
+            self.closing = True
+            jobs = list(self.jobs.values())
+        for job in jobs:
+            if job.status not in {"completed", "failed", "cancelled"}:
+                job.cancel()
+        for job in jobs:
+            worker = getattr(job, "worker", None)
+            if worker is not None and worker is not threading.current_thread():
+                worker.join()
 
     def work(self, job):
         try:
@@ -427,6 +451,16 @@ class LocalServer(ThreadingHTTPServer):
         self.authorities = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
         self.origins = {f"http://{authority}" for authority in self.authorities}
 
+    def begin_shutdown(self):
+        with self.app.lock:
+            if self.app.closing:
+                return
+            self.app.closing = True
+        def finish():
+            self.app.stop_work()
+            self.shutdown()
+        threading.Thread(target=finish, name="Jarvis shutdown", daemon=False).start()
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
@@ -477,6 +511,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authenticated():
             return self.send(403, {"error": "Open the local Jarvis page first"})
         try:
+            if path == "/api/instance":
+                return self.send(200, {"root": str(Path(__file__).resolve().parent)})
             if path == "/api/state":
                 return self.send(200, self.server.app.state())
             if path.startswith("/api/tasks/"):
@@ -510,6 +546,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("Expected a JSON object")
             path = urlsplit(self.path).path
+            if path == "/api/shutdown":
+                self.server.begin_shutdown()
+                return self.send(202, {"status": "shutting_down"})
             if path == "/api/tasks":
                 if not isinstance(data.get("scope"), dict):
                     raise ValueError("Refresh the chat before sending a message")
@@ -517,6 +556,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/pick-project-folder":
                 return self.send(200, self.server.app.pick_project_folder(data.get("scope")))
             if path == "/api/add-resources":
+                if not isinstance(data.get("scope"), dict) or "displayed_project_id" not in data["scope"]:
+                    raise ValueError("Refresh the page before attaching resources")
                 return self.send(200, self.server.app.add_resources(data.get("kind"), data.get("scope")))
             if path == "/api/remove-resource":
                 resource_id = data.get("resource_id")
@@ -572,8 +613,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        if app.active:
-            app.active.cancel()
+        app.stop_work()
         server.server_close()
 
 

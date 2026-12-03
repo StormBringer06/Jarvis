@@ -71,9 +71,13 @@ def model_step(budget, events, stage, operation, *, selected_tool=None, retry=Fa
         def count(key):
             value = usage.get(key)
             return value if type(value) is int and value >= 0 else None
+        context = metadata.get("jarvis_context_budget", {})
+        context = context if isinstance(context, dict) else {}
+        estimate = context.get("estimated_input_tokens")
+        estimate = estimate if type(estimate) is int and estimate >= 0 else None
         events.append(ModelDiagnostic(stage, outcome, _tool_name(selected_tool), reason,
             int((monotonic() - started) * 1000), count("input_tokens"), count("output_tokens"),
-            type(error).__name__ if error is not None else None, retry))
+            type(error).__name__ if error is not None else None, retry, estimate, context.get("shortened") is True))
 
 
 def invalid_context(events):

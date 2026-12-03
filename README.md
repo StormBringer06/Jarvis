@@ -22,6 +22,7 @@ pop-ups. Terminal commands remain available for development and testing.
 | Reviewed new text files | Create text notes, Markdown reports and CSV exports after a complete review, without overwriting existing files. |
 | Public web | Search the public web and read public HTTPS pages after approval of each exact query or URL. |
 | Local Git | Read status, staged/unstaged diffs and recent commits through a restricted local MCP server. |
+| Follow-up evidence | Recall dated source snapshots from the same chat/project after current permission, or choose a fresh read. |
 | Projects and conversations | Infer project context, attach files/folders, create or delete projects, switch context, resume or delete saved chats. |
 
 Normal chat uses semantic tool selection: the model chooses from the available
@@ -84,6 +85,7 @@ approval and rollback operations over the same edit lifecycle.
 | `evidence.py` | Task-local source provenance, returned coverage and model-visible truncation. |
 | `file_discovery.py`, `spreadsheet_tools.py` | Scoped filename discovery and read-only workbook inspection. |
 | `workbook_changes.py` | Bounded custom workbook plans and OOXML changes. |
+| `context_budget.py`, `retained_context.py` | Whole-prompt budgeting and scoped historical-source recall. |
 | `records.py`, `diagnostics.py` | Shared host records and model-stage diagnostics, without private reasoning. |
 | `source_helpers.py`, `source_inspection.py` | Source schemas, citation coverage and bounded static Python facts. |
 | `editing.py`, `edit_actions.py` | Stored proposals, complete reviews, approval tokens, backups, verified writes and rollback. |

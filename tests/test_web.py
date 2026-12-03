@@ -365,11 +365,11 @@ class WebTests(unittest.TestCase):
         self.assertEqual(result.receipts[0].status, "denied")
         dns.assert_not_called()
 
-    def test_summary_discloses_model_context_excerpt_truncation(self):
+    def test_summary_discloses_adapter_context_excerpt_truncation(self):
         model = Mock()
         model.bind_tools.return_value = model
         model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="read_public_page",
-            args={"url": self.url}, id="page")]), AIMessage(content="Summary from an excerpt.")]
+            args={"url": self.url}, id="page")]), AIMessage(content="Summary from an excerpt.", additional_kwargs={"context_shortened_web": True})]
         with patch("web_tools._resolve", return_value=(socket.AF_INET, "8.8.8.8")), \
              self.mocked_page(Response("Text " * 900, content_type="text/plain")):
             result = run_task("Summarise https://example.com/", model,
