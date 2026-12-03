@@ -3,14 +3,13 @@
 Tool metadata is supplied by application code, never by a model or MCP annotation.
 This is a host policy boundary, not an operating-system sandbox.
 """
+from records import Receipt
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
-
-from langchain_core.messages import ToolMessage
 
 
 class Effect(StrEnum):
@@ -114,22 +113,6 @@ class RegisteredTool:
     tool: Any
     effect: Effect
     root: str | None = None
-
-
-@dataclass
-class Receipt:
-    call_id: str
-    name: str
-    effect: str
-    status: str
-    content: str
-    artifact: dict = field(default_factory=dict)
-    arguments: dict = field(default_factory=dict)
-
-    def message(self):
-        return ToolMessage(content=self.content, name=self.name, tool_call_id=self.call_id,
-                           status="success" if self.status == "succeeded" else "error",
-                           artifact=self.artifact)
 
 
 class ToolRegistry:

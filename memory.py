@@ -94,6 +94,15 @@ def init_database():
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS model_events (
+                run_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                event_json TEXT NOT NULL,
+                PRIMARY KEY (run_id, sequence),
+                FOREIGN KEY (run_id) REFERENCES task_runs(id)
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS chat_sessions (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
@@ -367,6 +376,18 @@ def _insert_run(conn, project_id, task, result):
     conn.executemany("INSERT INTO tool_events (run_id, sequence, receipt_json) VALUES (?, ?, ?)",
                          [(result.run_id, index, json.dumps(asdict(receipt)))
                           for index, receipt in enumerate(result.receipts)])
+    conn.executemany("INSERT INTO model_events (run_id, sequence, event_json) VALUES (?, ?, ?)",
+                     [(result.run_id, index, json.dumps(asdict(event)))
+                      for index, event in enumerate(result.diagnostics)])
+
+
+def session_model_events(session_id):
+    """Operational diagnostics belonging only to this chat, in turn/call order."""
+    with connect() as conn:
+        rows = conn.execute("""SELECT e.run_id, e.sequence, e.event_json FROM model_events e
+            JOIN session_turns t ON t.run_id=e.run_id WHERE t.session_id=?
+            ORDER BY t.sequence, e.sequence""", (session_id,)).fetchall()
+    return [dict(run_id=row[0], sequence=row[1], **json.loads(row[2])) for row in rows]
 
 
 def create_session(title="Chat session", mode="auto", project_id=None):
@@ -401,6 +422,7 @@ def delete_session(session_id):
         run_ids = [row[0] for row in conn.execute(
             "SELECT run_id FROM session_turns WHERE session_id=?", (session_id,))]
         if run_ids:
+            conn.executemany("DELETE FROM model_events WHERE run_id=?", [(run_id,) for run_id in run_ids])
             conn.executemany("DELETE FROM tool_events WHERE run_id=?", [(run_id,) for run_id in run_ids])
         conn.execute("DELETE FROM session_turns WHERE session_id=?", (session_id,))
         if run_ids:

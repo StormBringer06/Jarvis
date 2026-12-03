@@ -1,15 +1,14 @@
 """Live local-model report creation from attached notes, using temporary data only."""
+from dataclasses import asdict
 import json
 from hashlib import sha256
 from pathlib import Path
-import re
 import tempfile
 from unittest.mock import patch
 
 from capabilities import Policy
 from coordinator import run_task
 from edit_actions import perform_edit_action
-from editing import review_edit
 from file_results import files_for_runs
 from local_model import LocalAgentModel
 import memory
@@ -35,15 +34,15 @@ def main():
                 "and name meeting.txt as the source. Do not invent facts.", LocalAgentModel(),
                 project=memory.get_project(project_id), policy=policy, capability="general", session_id=session_id)
             print(json.dumps(dict(status=result.status, tools=[r.name for r in result.receipts],
-                                  model_calls=result.model_calls, detail=result.text[:800] if result.status != "needs_approval" else None)), flush=True)
+                                  model_calls=result.model_calls, diagnostics=[asdict(event) for event in result.diagnostics], detail=result.text[:800] if result.status != "needs_approval" else None)), flush=True)
             assert result.status == "needs_approval", "No complete file proposal was prepared"
             assert any(r.status == "succeeded" and r.artifact.get("observation")
                        and r.artifact.get("source_sha256") == sha256(original).hexdigest()
                        for r in result.receipts), "No observation of the actual source version was returned"
             proposal = next(r.artifact["proposal_id"] for r in result.receipts if r.artifact.get("kind") == "edit_proposal")
             assert not (folder / "report.md").exists()
-            review = review_edit(proposal, project_id, session_id)
-            token = re.search(r"Approval token: ([0-9a-f]+)", review)[1]
+            review = next(item for item in result.reviews if item.proposal_id == proposal)
+            token = review.token
             saved = perform_edit_action("approve", proposal, project_id, session_id, token)
             assert saved.status == "completed", saved.text
             memory.save_session_turn(session_id, project_id, "File change decision", saved)

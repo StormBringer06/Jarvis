@@ -119,7 +119,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(result.status, "needs_permission")
 
     def test_source_evidence_remains_distinct_from_verified_interpretation(self):
-        from source_workflow import SourceAnswer, SourcePoint
+        from source_helpers import SourceAnswer, SourcePoint
         (self.root / "main.py").write_text("def route():\n    return 'executor'\n", encoding="utf-8")
         model = Mock()
         model.with_structured_output.return_value = model

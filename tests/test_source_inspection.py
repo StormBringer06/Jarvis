@@ -1,9 +1,8 @@
 import unittest
-from unittest.mock import patch
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import ToolMessage
 
-import source_workflow as main
+import source_helpers as main
 from source_inspection import python_evidence
 
 
@@ -41,45 +40,25 @@ class SourceEvidenceTests(unittest.TestCase):
         for answer in ("[other.py:10]", "[router.py:15]", "[router.py:10-20]", "No citations"):
             self.assertTrue(main.citation_errors(answer, reads, ["router.py"]))
 
-    def test_compaction_does_not_authorise_citations_to_hidden_facts(self):
-        call = dict(name="inspect_python_file", args={}, id="1", type="tool_call")
-        artifact = dict(ok=True, path="a.py", kind="python_structure", lines=[1, 999])
-        messages = [AIMessage(content="", tool_calls=[call]), ToolMessage(
-            content="a.py\nL1: def route()\n" + "padding\n" * 20 + "L999: return 'hidden'",
-            tool_call_id="1", artifact=artifact)]
-        with patch.object(main, "MAX_EVIDENCE_CHARS", 50):
-            visible = main.compact_tool_messages(messages)
-        self.assertEqual(visible[-1].artifact["lines"], [1])
-        self.assertEqual(messages[-1].artifact["lines"], [1, 999])
+    def test_compaction_marks_hidden_facts_without_mutating_the_receipt(self):
+        from evidence import model_tool_message
+        message = ToolMessage(content="a.py\nL1: def route()\n" + "padding\n" * 20 + "L999: hidden",
+            tool_call_id="1", artifact=dict(ok=True, path="a.py", kind="python_structure", lines=[1, 999]))
+        visible = model_tool_message(message, 50)
+        self.assertTrue(visible.additional_kwargs["evidence_visibility"]["excerpt_truncated"])
+        self.assertNotIn("L999", visible.content)
+        self.assertEqual(message.artifact["lines"], [1, 999])
 
-    def test_reviewer_rejects_bad_citations_before_asking_model(self):
-        call = dict(name="inspect_python_file", args={}, id="1", type="tool_call")
-        state = main.initial_state("Inspect router.py", inspect_sources=True)
-        state.update(project_id=1, result="Uses SQLite [router.py:999]", messages=[
-            AIMessage(content="", tool_calls=[call]), ToolMessage(content="L1: def select_project()",
-                tool_call_id="1", artifact=dict(ok=True, path="router.py", kind="python_structure", lines=[1]))])
-        with patch.object(main, "review_llm") as review:
-            update = main.reviewer(state)
-        self.assertFalse(update["approved"])
-        review.invoke.assert_not_called()
-
-    def test_source_revision_uses_fresh_evidence_prompt(self):
+    def test_source_summary_uses_only_supplied_evidence_and_correction(self):
         from unittest.mock import Mock
-        call = dict(name="inspect_python_file", args={}, id="1", type="tool_call")
-        state = main.initial_state("Inspect router.py", inspect_sources=True)
-        state.update(project_id=1, feedback="Cite the condition", messages=[
-            AIMessage(content="", tool_calls=[call]), ToolMessage(content="L1: def select_project()",
-                tool_call_id="1", artifact=dict(ok=True, path="router.py", kind="python_structure", lines=[1])),
-            AIMessage(content="previous invented answer")])
+        message = ToolMessage(content="L1: def select_project()", tool_call_id="1",
+            artifact=dict(ok=True, path="router.py", kind="python_structure", lines=[1]))
         model = Mock()
         model.with_structured_output.return_value = model
         model.invoke.return_value = main.SourceAnswer(points=[
-            main.SourcePoint(explanation="Selects a project", file="router.py", line=1)
-        ], limitations=[])
-        with patch.object(main, "llm", model):
-            main.executor(state)
+            main.SourcePoint(explanation="Selects a project", file="router.py", line=1)], limitations=[])
+        main.summarise_source_file(message, "Explain routing", "Cite the condition", model=model)
         prompt = str(model.invoke.call_args)
-        self.assertNotIn("previous invented answer", prompt)
         self.assertIn("Cite the condition", prompt)
         self.assertIn("select_project", prompt)
 
@@ -92,17 +71,5 @@ class SourceEvidenceTests(unittest.TestCase):
             model.with_structured_output.return_value = model
             model.invoke.return_value = main.SourceAnswer(points=[
                 main.SourcePoint(explanation="Unsupported", file=path, line=line)], limitations=[])
-            with patch.object(main, "llm", model), self.assertRaises(ValueError):
-                main.summarise_source_file(message, "Explain routing", "")
-
-    def test_rejected_explanation_is_replaced_by_actual_source_evidence(self):
-        call = dict(name="inspect_python_file", args={}, id="1", type="tool_call")
-        state = main.initial_state("Inspect router.py", inspect_sources=True)
-        state.update(result="Invented architecture claim", feedback="Unsupported claim", messages=[
-            AIMessage(content="", tool_calls=[call]), ToolMessage(content="router.py\nL10: return None",
-                tool_call_id="1", artifact=dict(ok=True, path="router.py", kind="python_structure",
-                                               lines=[10], complete=False, total_lines=10))])
-        result = main.finalize(state)["result"]
-        self.assertNotIn("Invented architecture claim", result)
-        self.assertIn("L10: return None", result)
-        self.assertIn("could not be verified", result)
+            with self.assertRaises(ValueError):
+                main.summarise_source_file(message, "Explain routing", "", model=model)

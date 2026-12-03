@@ -56,6 +56,12 @@ file-review/rollback records remain available.
 `editing.py` owns immutable edit proposals, review tokens, backups and replacement;
 `edit_tools.py` exposes proposal preparation, while `edit_actions.py` contains
 human-only review/approval/rollback operations.
+The coordinator prepares one frozen `EditReview` per proposal, containing its
+scope, operation, hashes, checks, expiry, complete display text and private token.
+The browser consumes this record without regenerating a token or parsing display
+text. Tokens are excluded from ordinary task text, receipts and diagnostics;
+only explicit CLI rendering prints one for a human approval command. Exact-diff,
+expiry, stale-file, chat-scope and byte-verification checks still apply.
 New text, Markdown and CSV files reuse the no-overwrite creation lifecycle.
 `file_results.py` derives file buttons from successful host write receipts,
 binds launch actions to the current conversation and checks approved bytes.
@@ -75,8 +81,11 @@ supplied or generated content and are explicitly labelled as having no declared
 tool-source references. Neither the model's basis declaration nor approval certifies correctness.
 `mcp_adapter.py` owns the reviewed local Git MCP profile; `mcp_config.json`
 selects its read-only tools and limits without accepting arbitrary commands.
-`source_workflow.py` retains the earlier prototype and reusable source explanation
-helpers; its old graph is not the CLI runtime. `source_inspection.py` extracts
+`source_helpers.py` owns reusable source explanation schemas and citation checks,
+without constructing model clients. The unsupported graph and `router.py` have
+been retired; `source_workflow.py` only re-exports helpers for compatibility.
+Shared `Receipt`, `TaskResult`, `EditReview` and `ModelDiagnostic` records live in
+`records.py`, independently of coordinator execution. `source_inspection.py` extracts
 Python syntax facts without executing the inspected code.
 
 Normal requests use the bounded general agent. Only literal arithmetic syntax
@@ -108,6 +117,16 @@ Valid source lines do not prove that a claim follows from those lines. No model
 answer is automatically promoted to verified memory. Old rejected task-history
 rows are excluded from recent project memory. Run logs and tool receipts are
 stored separately in `task_runs` and `tool_events` under the ignored `data/` folder.
+`diagnostics.py` records operational model events in the separate `model_events`
+table: stage, outcome, selected tool, duration and available token counters.
+Diagnostics exclude prompts, responses, arguments, objectives and private reasoning.
+Context selection, action selection, argument generation, source summarisation
+and completed final replies are distinguished. A truncated combined action/reply
+JSON object cannot reliably reveal its intended action: it remains labelled
+`action_selection`, rather than claiming that final-answer generation failed.
+Missing transport metadata stays unknown; completion is not a truth certificate.
+Retries share the same budget. Chat deletion removes its model events as well as
+run/receipt records; existing rows acquire no fabricated diagnostic history.
 The general agent receives bounded selected-project metadata and summary as
 untrusted reference; past run outputs are not automatically injected as facts.
 Chat additionally supplies two short previous turns from the same session and
@@ -132,8 +151,8 @@ projects' source contents or other chats' conversations. IDs are validated by th
 host, and inference consumes the same model budget as execution. Invalid or
 unfinished decisions ask for clarification; there is no word-matching fallback.
 General and a manually selected project remain fixed until the user changes mode
-or approves creation of a new project. `router.py` and the prototype graph are
-retained only for explicit legacy evaluations, never normal runtime routing.
+or approves creation of a new project. `test_router.py` is now a compatibility
+entry point for the supported metadata-only context evaluation.
 
 `--allow-project-read` grants reads only in the selected project root and its
 explicitly attached resource roots for a single task.
@@ -179,7 +198,7 @@ From PowerShell in the project directory:
 .\.venv\Scripts\python.exe main.py --chat
 .\.venv\Scripts\python.exe main.py --task "(125 * 48) + 375"
 .\.venv\Scripts\python.exe main.py --general --task "Explain Python dictionaries"
-.\.venv\Scripts\python.exe main.py --project Jarvis --allow-project-read --capability inspect_source --task "Read main.py, memory.py and router.py and explain routing and memory retrieval"
+.\.venv\Scripts\python.exe main.py --project Jarvis --allow-project-read --capability inspect_source --task "Read main.py, memory.py and project_selection.py and explain routing and memory retrieval"
 .\.venv\Scripts\python.exe main.py --general --workbook "expenses.xlsx" --sheet "Expenses" --range A1:F10 --task "Preview the selected cells"
 .\.venv\Scripts\python.exe main.py --general --allow-web --url https://www.python.org/ --task "Read this page"
 .\.venv\Scripts\python.exe -m unittest discover -s tests -q

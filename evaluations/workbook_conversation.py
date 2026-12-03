@@ -1,7 +1,7 @@
 """Live local-model workbook conversation using temporary data and simulated approvals."""
+from dataclasses import asdict
 import json
 from pathlib import Path
-import re
 import tempfile
 from unittest.mock import patch
 
@@ -9,7 +9,7 @@ from openpyxl import Workbook, load_workbook
 
 from capabilities import Policy
 from coordinator import run_task
-from editing import review_edit, reject_edit, approve_edit, propose_rollback
+from editing import create_review, reject_edit, approve_edit, propose_rollback
 from local_model import LocalAgentModel
 import memory
 
@@ -37,18 +37,22 @@ def main():
                 'Put =B2*C2 in D2 and =B3*C3 in D3. Make A1:D1 bold and format C2:D3 as £#,##0.00. '
                 'Preserve the Notes sheet.')
 
+            reviews = {}
+
             def propose(task, history=()):
                 result = run_task(task, model, project=project, policy=policy, capability="general", conversation=history, session_id="evaluation")
                 print(json.dumps(dict(request=task, status=result.status, tools=[r.name for r in result.receipts],
-                    model_calls=result.model_calls, detail=result.text[:400] if result.status != "needs_approval" else None,
+                    model_calls=result.model_calls, diagnostics=[asdict(event) for event in result.diagnostics], detail=result.text[:400] if result.status != "needs_approval" else None,
                     failed_arguments=[r.arguments for r in result.receipts if r.status == "failed"])), flush=True)
                 if result.status != "needs_approval":
                     raise AssertionError("The local model did not prepare the requested workbook proposal")
-                return next(r.artifact["proposal_id"] for r in result.receipts if r.artifact.get("kind") == "edit_proposal")
+                review = result.reviews[0]
+                reviews[review.proposal_id] = review
+                return review.proposal_id
 
             def approve(proposal):
-                review = review_edit(proposal, project_id, "evaluation")
-                token = re.search(r"(?m)^Approval token: ([0-9a-f]+)$", review)[1]
+                review = reviews.pop(proposal, None) or create_review(proposal, project_id, "evaluation")
+                token = review.token
                 approve_edit(proposal, token, project_id, "evaluation")
 
             denied = propose(request)

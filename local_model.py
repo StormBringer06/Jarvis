@@ -3,6 +3,7 @@
 Use bounded schema-constrained decisions and separate typed argument generation.
 Host registries remain the authority for tool dispatch.
 """
+from diagnostics import ContextChoice, GenerationFailure
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -58,14 +59,14 @@ class LocalAgentModel:
             options=dict(num_ctx=12288, num_predict=512, temperature=0)).invoke([
                 SystemMessage(content=instruction), HumanMessage(content=payload + "\nCURRENT REQUEST:\n" + task)])
         if response.response_metadata.get("done_reason") == "length":
-            raise ValueError("Context inference exceeded its generation allowance")
+            raise GenerationFailure(response)
         decision = json.loads(response.content)
         if not isinstance(decision, dict) or set(decision) != {"context", "text"} or not isinstance(decision["text"], str):
             raise ValueError("Invalid context decision")
         context = decision["context"]
         if context not in {"general", "clarify", *choices} or len(decision["text"]) > 200:
             raise ValueError("Invalid context choice or clarification")
-        return dict(action="project" if context in choices else context,
+        return ContextChoice(response, action="project" if context in choices else context,
                     project_id=choices.get(context), text=decision["text"])
 
     def ledger(self, messages):
@@ -152,8 +153,8 @@ class LocalAgentModel:
         response = self.chat.bind(format=schema, reasoning=use_reasoning,
             options=dict(num_ctx=12288, num_predict=2048 if use_reasoning else 4096, temperature=0)).invoke([instruction, HumanMessage(content=user)])
         if response.response_metadata.get("done_reason") == "length":
-            return AIMessage(content="", response_metadata=response.response_metadata,
-                             additional_kwargs={"retry_without_reasoning": bool(use_reasoning)})
+            return AIMessage(content="", response_metadata=response.response_metadata, usage_metadata=response.usage_metadata,
+                             additional_kwargs={"retry_without_reasoning": bool(use_reasoning), "jarvis_stage": "action_selection"})
         decision = json.loads(response.content)
         if (set(decision) != {"objective", "action", "arguments", "text"}
                 or not isinstance(decision["objective"], str)
@@ -165,16 +166,16 @@ class LocalAgentModel:
                 raise ValueError("Tool selection cannot include unvalidated arguments")
             selected = next(item for item in catalogue if item["name"] == decision["action"])
             return AIMessage(content="", tool_calls=[dict(name=decision["action"], args=decision["arguments"], id=str(uuid4()))],
-                             response_metadata=response.response_metadata,
+                             response_metadata=response.response_metadata, usage_metadata=response.usage_metadata,
                              additional_kwargs={"argument_generation_required": bool(selected["parameters"].get("properties"))})
         if decision["action"] not in {"answer", "clarify", "unsupported"}:
             return AIMessage(content="I could not select an available tool for this request. "
                 "No action was taken. Please supply the data to use or clarify the intended change.",
-                response_metadata=response.response_metadata,
+                response_metadata=response.response_metadata, usage_metadata=response.usage_metadata,
                 additional_kwargs={"jarvis_action": "clarify"})
         if decision["arguments"]:
             raise ValueError("Non-tool decisions cannot contain a tool call")
-        return AIMessage(content=decision["text"], response_metadata=response.response_metadata,
+        return AIMessage(content=decision["text"], response_metadata=response.response_metadata, usage_metadata=response.usage_metadata,
                          additional_kwargs={"jarvis_action": decision["action"]})
 
     def generate_arguments(self, messages, selected):
@@ -206,12 +207,12 @@ class LocalAgentModel:
         compose = bool((selected_tool.metadata or {}).get("requires_composition"))
         result = self.chat.bind(format=definition["parameters"], reasoning=compose and self.model.casefold().startswith("qwen3")).invoke([SystemMessage(content=prompt), HumanMessage(content=user)])
         if result.response_metadata.get("done_reason") == "length":
-            return AIMessage(content="", response_metadata=result.response_metadata)
+            return AIMessage(content="", response_metadata=result.response_metadata, usage_metadata=result.usage_metadata)
         arguments = json.loads(result.content)
         if not isinstance(arguments, dict):
             raise ValueError("Tool arguments must be an object")
         return AIMessage(content="", tool_calls=[dict(name=call["name"], args=arguments, id=call["id"])],
-                         response_metadata=result.response_metadata)
+                         response_metadata=result.response_metadata, usage_metadata=result.usage_metadata)
 
     def with_structured_output(self, schema, **kwargs):
         return self.chat.with_structured_output(schema, method="json_schema", **kwargs)

@@ -122,8 +122,11 @@ creation flow. Successful writes offer persistent **Open file** and **Open folde
 buttons; only approved, unchanged results in the current chat can be opened.
 Source-code files offer folder opening only. See [file creation](file-creation.md).
 Approval invokes the existing host
-workflow with a fresh review token, stale-file checks and retained original
-bytes. The token is handled internally. Approving reads never approves a write;
+workflow with the coordinator's single structured review, stale-file checks and
+retained original bytes. The token stays in the host review record; the browser
+neither parses it from text nor requests a second review. It is excluded from
+saved task text and receipts. The job retains the inference counters and model
+stage diagnostics after the separate file decision. Approving reads never approves a write;
 denying the change rejects its proposal. Existing CLI review/rollback tools are
 retained; this temporary UI does not yet provide rollback controls.
 

@@ -1,13 +1,12 @@
-"""Offline regressions: no Ollama requests and no production database writes."""
+"""Supported source specialist regressions; no Ollama or personal registry."""
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
-
-from langchain_core.messages import AIMessage, ToolMessage
-
-import source_workflow as main
+from unittest.mock import Mock
+from capabilities import Budget, Policy, ToolRegistry, Effect
+from coordinator import run_task
 from project_tools import create_project_tools
+from source_helpers import SourceAnswer, SourcePoint
 
 
 class InspectionTests(unittest.TestCase):
@@ -17,102 +16,71 @@ class InspectionTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / "main.py").write_text("def route():\n    return 'planner'\n", encoding="utf-8")
         (self.root / "memory.py").write_text("# SQLite project memory\n", encoding="utf-8")
-        self.project = dict(id=1, name="Example", description="test", summary="", root_path=str(self.root))
+        self.project = dict(id=1, name="Example", description="test", summary="", resources=[], root_path=str(self.root))
         self.tools = {tool.name: tool for tool in create_project_tools(str(self.root))}
-        self.get_project = patch.object(main, "get_project", return_value=self.project)
-        self.get_project.start()
-        self.addCleanup(self.get_project.stop)
-
-    def state(self, task="Read main.py and memory.py"):
-        state = main.initial_state(task, 1, inspect_sources=True)
-        state["project_id"] = 1
-        return state
+        self.policy = Policy(project_read_roots=frozenset([str(self.root)]))
 
     def call(self, name="read_project_file", args=None, ident="read-1"):
-        return dict(name=name, args=args or {"relative_path": "main.py"},
-                    id=ident, type="tool_call")
+        return dict(name=name, args=args or {"relative_path": "main.py"}, id=ident, type="tool_call")
 
     def read(self, path, **kwargs):
         return self.tools["read_project_file"].invoke(self.call(args={"relative_path": path, **kwargs}))
 
-    def test_deterministic_reads_do_not_depend_on_model_tool_selection(self):
-        state = self.state()
-        state.update(main.inspect_requested_files(state))
-        self.assertEqual(state["tool_calls"], 2)
-        self.assertEqual({r["path"] for r in main.successful_project_reads(state["messages"])},
-                         {"main.py", "memory.py"})
+    def run_source(self, task, model=None, **options):
+        return run_task(task, model or Mock(), project=self.project, policy=self.policy,
+                        capability="inspect_source", **options)
 
-    def test_listing_and_fabricated_text_do_not_count_as_reads(self):
-        call = self.call("list_project_files", {})
-        messages = [AIMessage(content="", tool_calls=[call]),
-                    ToolMessage(content="main.py", tool_call_id=call["id"])]
-        self.assertEqual(main.successful_project_reads(messages), [])
-        messages[0] = AIMessage(content="", tool_calls=[self.call()])
-        messages[1] = ToolMessage(content="Successfully read main.py", tool_call_id="read-1")
-        self.assertEqual(main.successful_project_reads(messages), [])
+    def test_explicit_specialist_reads_named_files_without_model_tool_selection(self):
+        model = Mock()
+        model.with_structured_output.return_value = model
+        model.invoke.side_effect = [SourceAnswer(points=[point], limitations=[]) for point in [
+            SourcePoint(explanation="Routing returns planner", file="main.py", line=2),
+            SourcePoint(explanation="Memory comment", file="memory.py", line=1)]]
+        result = self.run_source("Read main.py and memory.py", model)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.verification, "source_evidence")
+        self.assertEqual(result.tool_calls, 2)
+        self.assertEqual({r.artifact["path"] for r in result.receipts}, {"main.py", "memory.py"})
+        model.bind_tools.assert_not_called()
 
-    def test_every_named_file_required_before_model_review(self):
-        state = self.state("Read main.py and missing.py")
-        state.update(main.inspect_requested_files(state))
-        with patch.object(main, "review_llm") as review:
-            update = main.reviewer(state)
-        review.invoke.assert_not_called()
-        self.assertFalse(update["approved"])
-        self.assertIn("missing.py", update["feedback"])
+    def test_missing_source_returns_partial_evidence_without_truth_approval(self):
+        result = self.run_source("Read missing.py")
+        self.assertEqual(result.status, "partial")
+        self.assertIn("missing.py", result.text)
+        self.assertNotEqual(result.verification, "approved")
 
-    def test_budget_rejects_entire_batch_and_resolves_every_id(self):
-        state = self.state()
-        calls = [self.call(ident=str(i)) for i in range(2)]
-        state.update(tool_calls=main.MAX_TOOL_CALLS - 1,
-                     messages=[AIMessage(content="", tool_calls=calls)])
-        with patch.object(main, "get_tools_for_state") as get_tools:
-            update = main.run_tools(state)
-        get_tools.assert_not_called()
-        self.assertEqual(update["tool_calls"], main.MAX_TOOL_CALLS - 1)
-        self.assertEqual(update["rejected_tool_calls"], 2)
-        self.assertTrue(update["budget_exhausted"])
-        self.assertEqual({m.tool_call_id for m in update["messages"][1:]}, {"0", "1"})
-        self.assertTrue(all(m.status == "error" for m in update["messages"][1:]))
+    def test_unsupported_explanation_falls_back_to_actual_source(self):
+        model = Mock()
+        model.with_structured_output.return_value = model
+        model.invoke.return_value = SourceAnswer(points=[SourcePoint(
+            explanation="Invented architecture claim", file="other.py", line=999)], limitations=[])
+        result = self.run_source("Read main.py", model)
+        self.assertEqual(result.status, "partial")
+        self.assertIn("return 'planner'", result.text)
+        self.assertNotIn("Invented architecture claim", result.text)
 
-    def test_bad_arguments_and_unknown_tools_still_resolve_ids(self):
-        state = self.state()
-        state["messages"] = [AIMessage(content="", tool_calls=[
-            self.call(args={"wrong_argument": True}), self.call("nonexistent", ident="unknown")])]
-        update = main.run_tools(state)
-        self.assertEqual(update["tool_calls"], 1)
-        self.assertEqual(update["rejected_tool_calls"], 1)
-        self.assertTrue(all(m.status == "error" for m in update["messages"][1:]))
+    def test_registry_rejects_entire_oversized_batch_and_resolves_ids(self):
+        registry = ToolRegistry()
+        registry.register(self.tools["read_project_file"], Effect.PROJECT_READ, str(self.root))
+        budget = Budget(max_tools=1)
+        receipts = registry.call_batch([self.call(ident=str(i)) for i in range(2)], self.policy, budget)
+        self.assertEqual(budget.tools, 0)
+        self.assertEqual({r.call_id for r in receipts}, {"0", "1"})
+        self.assertTrue(all(r.status != "succeeded" for r in receipts))
 
-    def test_retry_keeps_read_evidence(self):
-        state = self.state()
-        state.update(main.inspect_requested_files(state))
-        before = main.successful_project_reads(state["messages"])
-        state["messages"].append(AIMessage(content="Needs improvement"))
-        state["feedback"] = "Give line references"
-        state.update(main.reset_attempt(state))
-        self.assertEqual(main.successful_project_reads(state["messages"]), before)
+    def test_bad_arguments_and_unknown_tools_resolve_ids(self):
+        registry = ToolRegistry()
+        registry.register(self.tools["read_project_file"], Effect.PROJECT_READ, str(self.root))
+        receipts = registry.call_batch([self.call(args={"wrong": True}), self.call("unknown", ident="unknown")],
+                                      self.policy, Budget())
+        self.assertEqual({r.call_id for r in receipts}, {"read-1", "unknown"})
+        self.assertTrue(all(r.status != "succeeded" for r in receipts))
 
-    def test_general_task_and_unselected_project_do_not_read_files(self):
-        state = main.initial_state("What is the capital of France?")
-        with patch.object(main, "get_tools_for_state") as tools:
-            self.assertEqual(main.inspect_requested_files(state), {})
-            self.assertFalse(main.needs_project_inspection(state))
-            state["user_request"] = "Inspect main.py"
-            state["inspect_sources"] = True
-            self.assertEqual(main.inspect_requested_files(state), {})
-        tools.assert_not_called()
-        with patch.object(main, "review_llm") as review:
-            self.assertFalse(main.reviewer(state)["approved"])
-        review.invoke.assert_not_called()
-
-    def test_explicit_project_bypasses_classifier(self):
-        with patch.object(main, "select_project") as classifier:
-            self.assertEqual(main.context_router(self.state())["project_id"], 1)
-        classifier.assert_not_called()
-
-    def test_general_workspace_reader_does_not_require_project_source_reads(self):
-        state = main.initial_state("Read notes.txt using the read_file tool and summarise it")
-        self.assertFalse(main.needs_project_inspection(state))
+    def test_unselected_or_unapproved_specialist_does_not_read(self):
+        for project, policy in [(None, self.policy), (self.project, Policy())]:
+            result = run_task("Read main.py", Mock(), project=project, policy=policy, capability="inspect_source")
+            self.assertEqual(result.tool_calls, 0)
+            self.assertFalse(result.receipts)
 
     def test_traversal_secrets_ignored_dirs_binary_and_missing_files(self):
         (self.root / "credentials.json").write_text("private", encoding="utf-8")
@@ -139,7 +107,7 @@ class InspectionTests(unittest.TestCase):
         result = read.invoke(self.call())
         self.assertIn("second project", result.content)
         self.assertFalse(read.invoke(self.call(args={"relative_path": "../memory.py"})).artifact["ok"])
-        self.assertNotIn("read_file", {t.name for t in main.get_tools_for_state(self.state())})
+
 
     def test_line_ranges_and_truncation_are_explicit(self):
         (self.root / "long.py").write_text("# " + "x" * 100 + "\n" + "line\n" * 200, encoding="utf-8")
@@ -149,35 +117,3 @@ class InspectionTests(unittest.TestCase):
         self.assertFalse(result.artifact["complete"])
         self.assertIn("partial", result.content)
         self.assertFalse(self.read("long.py", end_line=121).artifact["ok"])
-        state = self.state("Read long.py")
-        state["messages"] = [AIMessage(content="", tool_calls=[self.call(args={"relative_path": "long.py"})]), result]
-        self.assertIn("(partial)", main.finalize(state)["result"])
-
-    def test_graph_reads_even_when_executor_never_requests_tools(self):
-        model = Mock()
-        model.with_structured_output.return_value = model
-        model.invoke.side_effect = [main.SourceAnswer(points=[point], limitations=["Static evidence only."])
-            for point in [main.SourcePoint(explanation="Routing returns planner", file="main.py", line=2),
-                          main.SourcePoint(explanation="Memory module comment", file="memory.py", line=1)]]
-        model.bind_tools.return_value = model
-        with patch.object(main, "llm", model), patch.object(main, "get_recent_tasks", return_value=[]), \
-             patch.object(main, "review_llm") as review:
-            review.invoke.return_value = main.ReviewDecision(approved=True, feedback="Supported")
-            result = main.app.invoke(main.initial_state("Read main.py and memory.py", 1, inspect_sources=True))
-        self.assertEqual(result["tool_calls"], 2)
-        self.assertTrue(result["approved"])
-        self.assertIn("Source coverage:", result["result"])
-        self.assertIn("route", str(review.invoke.call_args))
-
-    def test_exhausted_model_cannot_restart_tool_loop(self):
-        state = self.state()
-        state["budget_exhausted"] = True
-        model = Mock()
-        model.invoke.return_value = AIMessage(content="", tool_calls=[self.call()])
-        with patch.object(main, "llm", model):
-            update = main.executor(state)
-        self.assertFalse(update["messages"][-1].tool_calls)
-
-
-if __name__ == "__main__":
-    unittest.main()

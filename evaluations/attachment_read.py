@@ -2,13 +2,14 @@
 
 Uses a temporary registry and native-picker fixtures; never reads personal files.
 """
+from dataclasses import asdict
 import json
 from pathlib import Path
 import secrets
 import tempfile
 from unittest.mock import patch
 
-from coordinator import TaskResult
+from records import TaskResult
 from local_model import LocalAgentModel
 import memory
 from web_app import Application
@@ -43,7 +44,7 @@ def main():
             result = session.run_turn("Read the text file I just added and tell me its reference code.")
             reads = [r for r in result.receipts if r.status == "succeeded" and code in r.content]
             passed = bool(reads) and code in result.text and result.status == "answered"
-            print(json.dumps(dict(passed=passed, status=result.status, model_calls=result.model_calls,
+            print(json.dumps(dict(passed=passed, status=result.status, model_calls=result.model_calls, diagnostics=[asdict(event) for event in result.diagnostics],
                 mode=memory.get_session(app.session_id)["selection_mode"],
                 tools=[r.name for r in result.receipts], detail=result.text[:700] if not passed else None)), flush=True)
             if not passed:

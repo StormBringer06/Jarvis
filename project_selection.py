@@ -12,7 +12,7 @@ def resolve_project(task, projects, explicit=None, general=False):
 
 
 def resolve_chat_project(task, projects, mode, selected_project=None, previous_project=None,
-                         *, model=None, budget=None, history=()):
+                         *, model=None, budget=None, history=(), diagnostics=None):
     """Infer a registered context with the LLM; never infer an access grant.
 
     Explicit modes are authoritative. Invalid or unfinished inference asks for
@@ -31,9 +31,11 @@ def resolve_chat_project(task, projects, mode, selected_project=None, previous_p
         return None, None
     if model is None or budget is None:
         return None, "Project inference is unavailable. Choose a project or General for this request."
+    from diagnostics import model_step, invalid_context
+    diagnostics = diagnostics if diagnostics is not None else []
     try:
-        budget.model_call()
-        decision = model.select_context(task, projects, previous_project=previous_project, history=history)
+        decision = model_step(budget, diagnostics, "context_selection",
+            lambda: model.select_context(task, projects, previous_project=previous_project, history=history))
         if not isinstance(decision, dict) or set(decision) != {"action", "project_id", "text"}:
             raise ValueError("Invalid context decision")
         if not isinstance(decision["text"], str):
@@ -48,4 +50,5 @@ def resolve_chat_project(task, projects, mode, selected_project=None, previous_p
                 return project, None
         raise ValueError("The model selected an unregistered context")
     except Exception:
+        invalid_context(diagnostics)
         return None, "I could not determine the project context. Choose a project or General, then retry."

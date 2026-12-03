@@ -1,4 +1,5 @@
 """Live, metadata-only checks of semantic context choice; no registry or file access."""
+from dataclasses import asdict
 import json
 
 from capabilities import Budget
@@ -16,13 +17,14 @@ def main():
     model = LocalAgentModel()
     for task, expected in cases:
         budget = Budget()
+        diagnostics = []
         project, error = resolve_chat_project(task, projects, "auto", previous_project=7,
-                                              model=model, budget=budget)
+                                              model=model, budget=budget, diagnostics=diagnostics)
         selected = project["id"] if project else None
         ok = error is None and selected == expected
         passed &= ok
         print(json.dumps(dict(request=task, passed=ok, project_id=selected, model_calls=budget.models,
-                              clarification=error)), flush=True)
+                              clarification=error, diagnostics=[asdict(event) for event in diagnostics])), flush=True)
     if not passed:
         raise SystemExit("Semantic context evaluation failed; no phrase-matching fallback was used")
 

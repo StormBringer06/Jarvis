@@ -3,7 +3,8 @@ import shlex
 import argparse
 
 from capabilities import Budget, Policy
-from coordinator import run_task, CAPABILITIES, TaskResult
+from records import TaskResult
+from coordinator import run_task, CAPABILITIES
 from memory import (create_session, get_session, get_project, list_projects, register_project,
                     select_session_project, save_session_turn, session_history,
                     list_project_resources, last_session_project_id, recent_project_id, context_history)
@@ -79,12 +80,13 @@ class ChatSession:
         projects = [{**item, "resources": list_project_resources(item["id"])} for item in list_projects()]
         budget = options.pop("budget", None)
         budget = budget if budget is not None else Budget()
+        diagnostics = []
         policy.report_progress("thinking", "Selecting the context for your request")
         project, error = resolve_chat_project(task, projects, session["selection_mode"], explicit,
             last_session_project_id(self.session_id) or recent_project_id(),
-            model=self.model, budget=budget, history=context_history(self.session_id))
+            model=self.model, budget=budget, history=context_history(self.session_id), diagnostics=diagnostics)
         if error:
-            result = TaskResult("general", "needs_input", "unverified", error, model_calls=budget.models)
+            result = TaskResult("general", "needs_input", "unverified", error, model_calls=budget.models, diagnostics=diagnostics)
             save_session_turn(self.session_id, None, task, result)
             return result
         if project is not None:
@@ -94,7 +96,7 @@ class ChatSession:
         project_id = project["id"] if project else None
         history = session_history(self.session_id, project_id)
         result = run_task(task, self.model, project=project, policy=policy, conversation=history, budget=budget,
-                          session_id=self.session_id, **options)
+                          session_id=self.session_id, diagnostics=diagnostics, **options)
         gated_project_id = (permission_gate.project_id
                             if permission_gate is not None and permission_gate.project_id is not None
                             else None)
@@ -237,6 +239,8 @@ def command(session, text):
 
 def print_result(result, output=print):
     output("\n" + result.text)
+    for review in result.reviews:
+        output(f"Approval token: {review.token}")
     output(f"\nStatus: {result.status} | Verification: {result.verification}")
     output(f"Capability: {result.capability} | Model calls: {result.model_calls} | Tool calls: {result.tool_calls}")
     output(f"Run: {result.run_id}")

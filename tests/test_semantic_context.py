@@ -4,7 +4,6 @@ from pathlib import Path
 import runpy
 import sys
 import tempfile
-from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
 
@@ -151,10 +150,7 @@ class AdapterContextTests(unittest.TestCase):
 
 class ManualScriptImportTests(unittest.TestCase):
     def test_manual_scripts_do_not_touch_the_registry_or_infer_on_import(self):
-        router = ModuleType("router")
-        router.select_project = Mock(side_effect=AssertionError("Inference during test discovery"))
-        with patch.dict(sys.modules, {"router": router}), \
-                patch.object(memory, "init_database", side_effect=AssertionError("Registry access on import")), \
+        with patch.object(memory, "init_database", side_effect=AssertionError("Registry access on import")), \
                 patch.object(memory, "list_projects", side_effect=AssertionError("Registry access on import")):
             for name in ("setup_projects.py", "register_test.py", "test_router.py"):
                 with self.subTest(name=name):

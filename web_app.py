@@ -1,4 +1,5 @@
 """Temporary single-user, loopback-only chat UI with task-bound host approvals."""
+from dataclasses import asdict
 import argparse
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
@@ -16,7 +17,6 @@ from uuid import uuid4
 from capabilities import Effect
 from edit_actions import perform_edit_action
 from file_results import files_for_runs, open_result
-from editing import review_edit
 import memory
 from sessions import ChatSession
 from tools import WORKSPACE
@@ -259,9 +259,12 @@ class Application:
                     WHERE t.session_id=? AND (t.project_id IS ? OR ?='auto') ORDER BY t.sequence DESC LIMIT 100""",
                     (self.session_id, project_id, session["selection_mode"])).fetchall()
             files = files_for_runs(self.session_id, [row["id"] for row in rows])
+            diagnostics = {}
+            for event in memory.session_model_events(self.session_id):
+                diagnostics.setdefault(event["run_id"], []).append(event)
             return dict(session=session, sessions=memory.list_sessions(), projects=memory.list_projects(),
                         active_project=project,
-                        history=[{**dict(row), "result": display_text(row["result"]), "files": files.get(row["id"], [])} for row in reversed(rows)],
+                        history=[{**dict(row), "result": display_text(row["result"]), "files": files.get(row["id"], []), "diagnostics": diagnostics.get(row["id"], [])} for row in reversed(rows)],
                         active_job=self.active.id if self.active else None)
 
     def start(self, task, options, expected_scope=None):
@@ -352,31 +355,29 @@ class Application:
             session = ChatSession(self.model_factory(), job.session_id, workspace_read=False)
             options = {"capability": "auto"}
             result = session.run_turn(job.task, permission_gate=job, **options)
-            # Writes are host actions: fresh review, exact diff, separate human decision.
-            proposals = list(dict.fromkeys(r.artifact["proposal_id"] for r in result.receipts
-                if r.status == "succeeded" and r.artifact.get("kind") == "edit_proposal"))
+            # The coordinator prepared one immutable review; tokens stay host-side.
+            inference_result = result
             texts = [display_text(result.text)]
-            for proposal_id in proposals:
-                project_id = job.project_id
+            for review in result.reviews:
+                proposal_id, project_id = review.proposal_id, review.project_id
                 job.progress("review", "Preparing the complete file review")
-                review = review_edit(proposal_id, project_id, job.session_id)
-                token = re.search(r"(?m)^Approval token: ([0-9a-f]+)$", review)[1]
-                approved = job.ask(Effect.FILE_WRITE, f"{job.root} | proposal {proposal_id}",
-                                   "Apply this exact file change?", display_text(review))
+                approved = job.ask(Effect.FILE_WRITE, f"{review.root} | proposal {proposal_id}",
+                                   "Apply this exact file change?", review.text)
                 with job.condition:
                     if job.cancelled:
                         break
                     action = "approve" if approved else "reject"
                     job.progress("saving" if approved else "declined", "Saving the approved file" if approved else "File change declined")
                     written = perform_edit_action(action, proposal_id, project_id, job.session_id,
-                                                  token if approved else None)
+                                                  review.token if approved else None)
                     memory.save_session_turn(job.session_id, project_id, "File change decision", written)
                 texts.append(written.text)
                 result = written
             job.progress("completed", "Task finished")
             with job.condition:
                 job.result = dict(text="\n\n".join(texts), status=result.status, verification=result.verification,
-                                  tool_calls=result.tool_calls, model_calls=result.model_calls)
+                                  tool_calls=inference_result.tool_calls, model_calls=inference_result.model_calls,
+                                  diagnostics=[asdict(event) for event in inference_result.diagnostics])
                 job.status = "cancelled" if job.cancelled else "completed"
         except Exception as exc:
             job.progress("failed", "The task could not finish")

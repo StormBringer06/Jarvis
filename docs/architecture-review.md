@@ -39,8 +39,9 @@ shape and explicit modes are checked by code. Invalid/unfinished inference asks
 for clarification; it never selects a project through a lexical fallback.
 
 The old word gates in `project_selection.py`, `choose_capability`, project-creation
-eligibility and search-query extraction have been removed. The retained source
-prototype uses an explicit test mode instead of phrase-triggered inspection.
+eligibility and search-query extraction have been removed. The unsupported
+source graph/router have since been retired; the explicit source specialist uses
+the coordinator, independent helpers and the normal registry.
 Remaining regular expressions parse/validate arithmetic syntax, URLs, filenames,
 cell references, citations, approval tokens or API routes. Source-inspection term
 ranking influences a bounded static excerpt, not tool eligibility or permission.
@@ -80,24 +81,28 @@ ranking influences a bounded static excerpt, not tool eligibility or permission.
   misclassify a source-based output as generated or misinterpret real evidence.
 - XLSX formulas are validated within a restricted profile, not recalculated.
   Approved bytes and supported syntax are verified; business correctness is not.
-- `source_workflow.py` and `router.py` retain unsupported prototype evaluation
-  paths. Normal UI/CLI routing does not use them. The explicit source specialist
-  still imports reusable helpers from the prototype module.
+- The unsupported graph/router entry points have been retired. Source helper
+  imports remain compatible through `source_workflow.py`; its old `app` and
+  `initial_state` APIs are removed. `test_router.py` runs the supported context
+  evaluation. Production consumers use independent source helpers and records.
 
-## Further improvements considered, not implemented
+## Follow-up improvements and status
 
 1. **Measure model/protocol quality first.** Compare installed local models and
    reasoning settings on context, tool choice, typed arguments and final outputs.
    The previous Qwen3 4B failures must not be hidden by reintroducing read gates.
    Consider combining action and argument generation only if evaluations show
    reliable schema handling and better latency within the same budgets.
-2. **Separate reusable source helpers from the prototype graph.** Move citation
-   schemas/validation into a small production module, then retire unsupported
-   graph/router code through an explicit compatibility decision. Likewise move
-   shared result records out of the coordinator to reduce cross-layer imports.
-3. **Use structured host reviews internally.** The host currently generates a
-   review twice on browser proposals and parses its token from display text.
-   A typed review object would simplify that lifecycle without changing approval.
+2. **Implemented: separate source helpers and shared records.** Production source
+   schemas/citation checks now live in `source_helpers.py`; shared host records
+   live in `records.py`. The unsupported graph and router were retired. Their
+   useful source/path/coverage tests now exercise supported helpers, coordinator
+   and registry behaviour; prototype-only planner/reviewer state tests were removed.
+3. **Implemented: structured host reviews.** One frozen review record carries
+   scope, hashes, checks, expiry, display text and the private approval token.
+   Browser approval consumes it directly, avoiding a second review/token and
+   display-text parsing. CLI rendering remains available; tokens are no longer
+   included in saved task text or receipts. Existing approval checks remain.
 4. **Improve context retention deliberately.** Two short turns and a shrinking
    tool-text budget can omit needed evidence. Any persistent source cache needs
    explicit scope, version/freshness and renewed-permission rules; copying old
@@ -108,17 +113,37 @@ ranking influences a bounded static excerpt, not tool eligibility or permission.
    selected chat between tabs. An inferred sidebar destination can become stale
    without a mode change. Carrying the displayed destination in attachment
    requests and adding graceful launcher shutdown would improve predictability.
-6. **Improve diagnostics without exposing reasoning.** Record the failed stage,
-   selected tool and generation outcome separately from receipts. This would
-   distinguish context, argument and final-answer exhaustion in live evaluations.
+6. **Implemented: diagnostics without reasoning.** Per-run model events record
+   stage, selected tool, generation outcome, duration and available token counts
+   independently of tool receipts. Context/argument exhaustion, retries and
+   invalid output are distinguishable. Incomplete combined action/reply JSON
+   remains action-selection exhaustion when the intended action is unknown.
+   No prompts, model output, objectives, tool arguments or private reasoning are
+   stored in these events. Browser job/history data and live evaluations expose
+   these operational records; approval preserves the original inference counters.
 
-These are proposals, not promises of new functionality or changes silently made
-as part of this review. Existing approval, path, format and resource limits remain
-host-owned even when model-led routing becomes more flexible.
+Items 1, 4 and 5 remain proposals. Item 1 can evaluate the installed Qwen3 4B
+model alone: it measures context choice, tool choice, typed arguments, final
+output and latency separately. Additional local models are optional comparisons,
+not a requirement or an instruction to download anything.
+
+For item 4, a useful next design would retain relevant evidence within a measured
+token budget, including the catalogue's token cost. Each observation would need
+its originating scope, version/hash and coverage. A later task must obtain fresh
+permission before refreshing a file; an old assistant reply must never become a
+trusted source. This can improve follow-up questions without enforcing fixed
+read-first workflows. Retrieval, freshness rules and catalogue selection need
+measurement before implementation.
+
+For item 5, each browser tab should state which chat and displayed project an
+attachment request targets. Infer mode could stay enabled while the host rejects
+a stale destination and asks the tab to refresh. Graceful launcher shutdown should
+stop accepting new work, cancel outstanding approvals and let in-flight operations
+settle safely before exit. These lifecycle changes are not part of this pass.
 
 ## Live evaluation findings
 
-Final offline verification: **305 regression tests passed**, alongside the
+Previous audit verification: **305 regression tests passed**, alongside the
 JavaScript syntax check and local documentation link/fence checks. These tests
 exercise host boundaries with scripted model outputs and temporary databases.
 
@@ -136,3 +161,22 @@ request, but selected that project for a writing request that merely quoted its
 name. A private-reasoning comparison exhausted its allowance on two cases and
 was not adopted. No phrase exception was added to hide either failure. These
 small checks demonstrate execution and model limitations, not broad reliability.
+
+## Follow-up verification
+
+The changes for items 2, 3 and 6 passed **307 offline regression tests**.
+Useful prototype source/path/citation checks were migrated to the supported
+coordinator, registry and helpers; obsolete graph-state tests were retired.
+New regressions cover model-stage exhaustion, retry accounting, private-content
+exclusion, additive database migration, chat isolation/deletion and exactly one
+browser review while preserving inference counters through approval.
+
+The follow-up live attachment-read evaluation passed against the installed Qwen3
+4B model, using temporary files and a temporary registry. The chat stayed in
+Infer mode and returned an unpredictable code from the actual attached file.
+It used six shared model calls and one file read. Two action-selection attempts
+exhausted their generation allowance (about 70 and 78 seconds); their counted
+non-reasoning retries selected the reader and produced the final answer. The
+stage/token diagnostics expose this cost without revealing private reasoning.
+This is one successful fixture, not a general reliability or performance claim.
+JavaScript syntax and Python compilation checks also passed.

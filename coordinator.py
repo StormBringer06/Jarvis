@@ -13,7 +13,9 @@ from uuid import uuid4
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import StateGraph, START, END
 
-from capabilities import Budget, Effect, Policy, Receipt, ToolRegistry
+from diagnostics import model_step
+from records import TaskResult, ModelDiagnostic
+from capabilities import Budget, Effect, Policy, ToolRegistry
 from project_tools import ALLOWED_EXTENSIONS, create_project_tools
 from tools import TOOLS
 from tools import WORKSPACE
@@ -22,18 +24,6 @@ from web_tools import (requested_urls, normalise_url,
 from file_discovery import create_discovery_tools, SPREADSHEET_EXTENSIONS
 from resource_inventory import render_resource_inventory
 from evidence import model_tool_message
-
-
-@dataclass
-class TaskResult:
-    capability: str
-    status: str
-    verification: str
-    text: str
-    receipts: list[Receipt] = field(default_factory=list)
-    run_id: str = field(default_factory=lambda: str(uuid4()))
-    model_calls: int = 0
-    tool_calls: int = 0
 
 
 @dataclass
@@ -54,6 +44,7 @@ class Context:
     session_id: str | None = None
     git_view: str | None = None
     mcp_error: str | None = None
+    diagnostics: list[ModelDiagnostic] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -113,7 +104,7 @@ def prepare_edit(task: str, context: Context) -> TaskResult:
 
 def inspect_source(task: str, context: Context) -> TaskResult:
     # Imported only by this specialist: general chat/calculation has no source-agent dependency.
-    from source_workflow import required_source_files, summarise_source_file, citation_errors
+    from source_helpers import required_source_files, summarise_source_file, citation_errors
     files = required_source_files(task)
     if context.project is None:
         return TaskResult("inspect_source", "needs_input", "unverified",
@@ -136,8 +127,8 @@ def inspect_source(task: str, context: Context) -> TaskResult:
             gaps.append(f"No structural facts found in {receipt.artifact['path']}.")
             continue
         try:
-            context.budget.model_call()
-            answer = summarise_source_file(receipt.message(), task, "", model=context.model)
+            answer = model_step(context.budget, context.diagnostics, "source_summary",
+                lambda: summarise_source_file(receipt.message(), task, "", model=context.model))
             points.extend(answer.points)
             caveats.extend(answer.limitations)
         except (ValueError, RuntimeError) as exc:
@@ -322,7 +313,6 @@ def agent(task: str, context: Context) -> TaskResult:
     while context.budget.models < context.budget.max_models:
         if getattr(context.policy.permission_gate, "cancelled", False) is True:
             break
-        context.budget.model_call()
         # Keep complete call/response pairs and IDs, but bound reference text sent
         # back to the model. Full tool receipts remain in the local audit history.
         tool_count = sum(isinstance(message, ToolMessage) for message in messages)
@@ -337,17 +327,22 @@ def agent(task: str, context: Context) -> TaskResult:
         available = context.registry.available(context.policy) if context.budget.tools < context.budget.max_tools else []
         active_model = context.model.bind_tools(available) if available else context.model
         context.policy.report_progress("thinking", "Checking the evidence and choosing the next step" if tool_count else "Considering your request")
-        response = active_model.invoke(visible)
+        response = model_step(context.budget, context.diagnostics, "action_selection",
+                              lambda: active_model.invoke(visible))
         if response.additional_kwargs.get("retry_without_reasoning") and context.budget.models < context.budget.max_models:
-            context.budget.model_call()
             context.policy.report_progress("thinking", "Considering the next step")
-            response = active_model.invoke(visible, reasoning=False)
+            response = model_step(context.budget, context.diagnostics, "action_selection",
+                                  lambda: active_model.invoke(visible, reasoning=False), retry=True)
         if response.additional_kwargs.get("argument_generation_required"):
             if context.budget.models >= context.budget.max_models:
+                context.diagnostics.append(ModelDiagnostic("argument_generation", "budget_exhausted",
+                    selected_tool=response.tool_calls[0]["name"]))
                 break
-            context.budget.model_call()
             context.policy.report_progress("preparing", "Preparing the next operation")
-            response = active_model.generate_arguments(visible, response)
+            selected = response
+            response = model_step(context.budget, context.diagnostics, "argument_generation",
+                lambda: active_model.generate_arguments(visible, selected),
+                selected_tool=selected.tool_calls[0]["name"])
         messages.append(response)
         calls = getattr(response, "tool_calls", None) or []
         if not calls:
@@ -482,15 +477,20 @@ def execute(state: State):
     proposals = list(dict.fromkeys(receipt.artifact["proposal_id"] for receipt in result.receipts
                      if receipt.status == "succeeded" and receipt.artifact.get("kind") == "edit_proposal"))
     if proposals:
-        from editing import review_edit
+        from editing import create_review
         reviews = []
         for proposal_id in proposals:
             try:
-                reviews.append(review_edit(proposal_id, context.project["id"], context.session_id))
+                reviews.append(create_review(proposal_id, context.project["id"], context.session_id))
             except ValueError as exc:
-                reviews.append(f"Proposal {proposal_id}: review unavailable: {exc}")
-        result.status, result.verification = "needs_approval", "proposal"
-        result.text = "Project files remain unchanged. Review each complete diff before approval.\n\n" + "\n\n".join(reviews)
+                result.text += f"\nProposal {proposal_id}: review unavailable: {exc}"
+        if len(reviews) == len(proposals):
+            result.reviews = reviews
+            result.status, result.verification = "needs_approval", "proposal"
+            result.text = "Project files remain unchanged. Review each complete diff before approval.\n\n" + "\n\n".join(review.text for review in reviews)
+        else:
+            result.status, result.verification = "failed", "unverified"
+    result.diagnostics = list(context.diagnostics)
     result.model_calls = context.budget.models
     result.tool_calls = context.budget.tools
     return {"result": result}
@@ -550,9 +550,9 @@ def _register_project_tools(registry, project, policy, requested, session_id,
                 registry.register(selected, Effect.PROJECT_READ, resource_path)
 
 
-def run_task(task: str, model, *, project=None, policy=None, capability="auto", budget=None,
+def _run_task(task: str, model, *, project=None, policy=None, capability="auto", budget=None,
              workbook=None, sheet=None, cell_range=None, urls=(), conversation=(),
-             edit_file=None, old_text=None, new_text=None, session_id=None, git_view=None) -> TaskResult:
+             edit_file=None, old_text=None, new_text=None, session_id=None, git_view=None, diagnostics=None) -> TaskResult:
     if not task.strip() or len(task) > 6000:
         return TaskResult(capability, "needs_input", "unverified", "Provide a task of 1 to 6000 characters.")
     if project and project.get("id") is not None and "resources" not in project:
@@ -608,7 +608,8 @@ def run_task(task: str, model, *, project=None, policy=None, capability="auto", 
             mcp_error = f"Git MCP unavailable: {exc}"
     context = Context(model, resolved_policy, registry, budget if budget is not None else Budget(),
                       project, workbook, sheet, cell_range, tuple(urls), tuple(conversation)[-2:],
-                      edit_file, old_text, new_text, session_id, git_view, mcp_error)
+                      edit_file, old_text, new_text, session_id, git_view, mcp_error,
+                      diagnostics if diagnostics is not None else [])
     if git_view is not None:
         if capability not in {"auto", "inspect_git"} or any((workbook, sheet, cell_range, urls, edit_file)):
             return TaskResult("inspect_git", "needs_input", "unverified", "Use Git view options in a separate Git inspection task.")
@@ -618,3 +619,13 @@ def run_task(task: str, model, *, project=None, policy=None, capability="auto", 
     if capability == "auto" and edit_file is None and not (workbook or sheet or cell_range) and urls:
         requested = "read_web"
     return app.invoke(dict(task=task, requested_capability=requested, context=context))["result"]
+
+
+def run_task(task: str, model, *, budget=None, diagnostics=None, **options) -> TaskResult:
+    """Retain shared routing counters/diagnostics even when setup returns early."""
+    budget = budget if budget is not None else Budget()
+    diagnostics = diagnostics if diagnostics is not None else []
+    result = _run_task(task, model, budget=budget, diagnostics=diagnostics, **options)
+    result.diagnostics = list(diagnostics)
+    result.model_calls, result.tool_calls = budget.models, budget.tools
+    return result

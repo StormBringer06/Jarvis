@@ -4,7 +4,8 @@ import argparse
 from local_model import LocalAgentModel
 
 from capabilities import Budget, Policy
-from coordinator import CAPABILITIES, TaskResult, run_task
+from records import TaskResult
+from coordinator import CAPABILITIES, run_task
 from memory import (init_database, list_projects, register_project, list_sessions, save_run,
                     list_project_resources, recent_project_id)
 from web_tools import normalise_url, normalise_search_query, requested_urls
@@ -120,13 +121,14 @@ def cli():
         parser.error(error)
     model = LocalAgentModel(model=args.model)
     budget = Budget()
+    diagnostics = []
     if not chatting:
         projects = [{**p, "resources": list_project_resources(p["id"])} for p in list_projects()]
         project, error = resolve_chat_project(task, projects,
             "general" if args.general else "project" if args.project else "auto", project,
-            recent_project_id(), model=model, budget=budget)
+            recent_project_id(), model=model, budget=budget, diagnostics=diagnostics)
         if error:
-            result = TaskResult("general", "needs_input", "unverified", error, model_calls=budget.models)
+            result = TaskResult("general", "needs_input", "unverified", error, model_calls=budget.models, diagnostics=diagnostics)
             save_run(None, task, result)
             print_result(result)
             return
@@ -173,7 +175,7 @@ def cli():
                     web_read_urls=web_grants,
                     web_search_queries=search_grants,
                     mcp_git_roots=frozenset([project["root_path"]]) if args.allow_mcp_git else frozenset())
-    result = run_task(task, model, project=project, policy=policy, capability=args.capability, budget=budget,
+    result = run_task(task, model, project=project, policy=policy, capability=args.capability, budget=budget, diagnostics=diagnostics,
                       workbook=args.workbook, sheet=args.sheet, cell_range=args.cell_range, urls=args.url,
                       edit_file=args.edit_file, old_text=args.old_text, new_text=args.new_text, git_view=args.git_view)
     save_run(project["id"] if project else None, task, result)

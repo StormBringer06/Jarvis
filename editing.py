@@ -3,6 +3,7 @@
 No approval/apply operation is exposed as a model tool. Backups and events remain
 in the private application database. These controls are not an OS sandbox.
 """
+from records import EditReview
 import ast
 import codecs
 import csv
@@ -264,7 +265,7 @@ def _unchanged(row):
     return path, metadata
 
 
-def review_edit(proposal_id, project_id, session_id=None):
+def create_review(proposal_id, project_id, session_id=None):
     _initialise()
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -288,12 +289,22 @@ def review_edit(proposal_id, project_id, session_id=None):
                          + _display(render_source_review(evidence["observations"])) + "\n"
                          if evidence["observations"] else
                          "No tool-source references declared. Factual support has not been verified.\n")
-    return (f"Proposal: {proposal_id}\nOperation: {row['operation']}\nTarget: {_display(row['root'])} / {row['relative_path']}\n"
+    text = (f"Proposal: {proposal_id}\nOperation: {row['operation']}\nTarget: {_display(row['root'])} / {row['relative_path']}\n"
             + format_note +
             f"Before SHA-256: {sha256(row['before_data']).hexdigest()}\nAfter SHA-256: {sha256(row['after_data']).hexdigest()}\n"
             f"Checks: {', '.join(json.loads(row['checks_json']))}\nExpires: {row['expires_at']}\n\n"
-            + evidence_note + _diff(row) + f"\nApproval token: {token}\nNo file has been changed. "
+            + evidence_note + _diff(row) + "\nNo file has been changed. "
             "Approval authorises only this exact diff. No runtime tests have been executed.")
+
+    return EditReview(proposal_id=proposal_id, project_id=project_id, session_id=session_id,
+        root=row["root"], relative_path=row["relative_path"], operation=row["operation"],
+        before_sha256=sha256(row["before_data"]).hexdigest(), after_sha256=sha256(row["after_data"]).hexdigest(),
+        checks=tuple(json.loads(row["checks_json"])), expires_at=row["expires_at"], text=text, token=token)
+
+
+def review_edit(proposal_id, project_id, session_id=None):
+    """Compatibility renderer for explicit human CLI review."""
+    return create_review(proposal_id, project_id, session_id).as_cli_text()
 
 
 def _replace_file(temporary, target):

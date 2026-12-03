@@ -836,6 +836,13 @@ class WebAppTests(unittest.TestCase):
         result = self.finish(job)
         self.assertEqual(result["result"]["status"], "completed", result)
         self.assertEqual((self.root / "notes.txt").read_text(), "updated\n")
+        self.assertEqual(result["result"]["model_calls"], 1)
+        self.assertEqual(result["result"]["tool_calls"], 1)
+        self.assertEqual(result["result"]["diagnostics"][0]["selected_tool"], "propose_text_edit")
+        with memory.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM edit_events WHERE event='reviewed'").fetchone()[0], 1)
+            saved = conn.execute("SELECT result FROM task_runs").fetchall()
+        self.assertTrue(all("Approval token:" not in row[0] for row in saved))
 
     def test_denying_file_change_keeps_original_bytes(self):
         self.project()

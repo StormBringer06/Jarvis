@@ -56,7 +56,7 @@ def observation(receipt):
 
 def model_tool_message(message, limit):
     """Bound content once and distinguish source coverage from visible coverage."""
-    from capabilities import Receipt
+    from records import Receipt
     original = str(message.content)
     visible = original[:limit]
     shortened = len(original) > limit

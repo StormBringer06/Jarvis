@@ -114,7 +114,10 @@ on switching/resuming. CLI startup supports `--allow-mcp-git` with
 ## Storage and limits
 
 `chat_sessions` stores identity and selection; `session_turns` links ordered turns
-to existing `task_runs` and `tool_events`. The run, receipts and turn commit
+to existing `task_runs`, `tool_events` and separate `model_events` diagnostics.
+Model events contain stage/outcome/tool, duration and available token counts,
+without prompts, replies or private reasoning. They are scoped to the chat and
+removed with its run records. The run, receipts, diagnostics and turn commit
 atomically. Existing registry/history rows are preserved. Data stays in the
 ignored local `data/jarvis.db`. Session state never stores permission grants.
 

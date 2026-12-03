@@ -84,6 +84,8 @@ approval and rollback operations over the same edit lifecycle.
 | `evidence.py` | Task-local source provenance, returned coverage and model-visible truncation. |
 | `file_discovery.py`, `spreadsheet_tools.py` | Scoped filename discovery and read-only workbook inspection. |
 | `workbook_changes.py` | Bounded custom workbook plans and OOXML changes. |
+| `records.py`, `diagnostics.py` | Shared host records and model-stage diagnostics, without private reasoning. |
+| `source_helpers.py`, `source_inspection.py` | Source schemas, citation coverage and bounded static Python facts. |
 | `editing.py`, `edit_actions.py` | Stored proposals, complete reviews, approval tokens, backups, verified writes and rollback. |
 | `file_results.py` | Saved-result buttons and scoped, byte-checked Windows file/folder opening. |
 | `web_tools.py`, `mcp_adapter.py` | Restricted public-page retrieval and the reviewed local Git MCP profile. |
