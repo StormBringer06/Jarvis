@@ -36,7 +36,7 @@ class LocalModelTests(unittest.TestCase):
         response = self.model.invoke([HumanMessage(content="What is in the folder?")])
         self.assertEqual(response.tool_calls[0]["name"], "discover_fixture")
         self.assertEqual(response.content, "")
-        self.assertTrue(self.chat.bind.call_args.kwargs["reasoning"])
+        self.assertFalse(self.chat.bind.call_args.kwargs["reasoning"])
         self.assertIn("discover_fixture", self.chat.bind.call_args.kwargs["format"]["properties"]["action"]["enum"])
         self.assertNotIn("tool", self.chat.bind.call_args.kwargs["format"]["properties"])
 
@@ -110,7 +110,7 @@ class LocalModelTests(unittest.TestCase):
         self.reply()
         self.model.invoke([HumanMessage(content="Find files"), ToolMessage(content="test.xlsx", name="discover_fixture", tool_call_id="done")])
         schema = self.chat.bind.call_args.kwargs["format"]
-        self.assertTrue(self.chat.bind.call_args.kwargs["reasoning"])
+        self.assertFalse(self.chat.bind.call_args.kwargs["reasoning"])
         self.assertIn("discover_fixture", schema["properties"]["action"]["enum"])
 
     def test_evidence_uses_an_explicit_ledger_and_single_host_system_message(self):

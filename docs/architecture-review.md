@@ -88,11 +88,12 @@ ranking influences a bounded static excerpt, not tool eligibility or permission.
 
 ## Follow-up improvements and status
 
-1. **Measure model/protocol quality first.** Compare installed local models and
-   reasoning settings on context, tool choice, typed arguments and final outputs.
-   The previous Qwen3 4B failures must not be hidden by reintroducing read gates.
-   Consider combining action and argument generation only if evaluations show
-   reliable schema handling and better latency within the same budgets.
+1. **Implemented: repeatable local model evaluation.** Twelve scenario families
+   run with seeded temporary fixtures, real permission waiters, independent file
+   outcome checks, repeated profiles and deadline accounting. The initial 48-run
+   comparison supports non-reasoning action selection for latency; composition
+   reasoning remains available. The suite neither downloads models nor adds
+   wording-specific routing. [Results and limits](evaluation-results.md).
 2. **Implemented: separate source helpers and shared records.** Production source
    schemas/citation checks now live in `source_helpers.py`; shared host records
    live in `records.py`. The unsupported graph and router were retired. Their
@@ -125,9 +126,10 @@ ranking influences a bounded static excerpt, not tool eligibility or permission.
    stored in these events. Browser job/history data and live evaluations expose
    these operational records; approval preserves the original inference counters.
 
-Item 1 remains a proposal. It can evaluate the installed Qwen3 4B model alone:
-context choice, tool choice, typed arguments, final output and latency. Additional
-local models are optional comparisons, not an instruction to download anything.
+Item 1 now has a repeatable evaluation suite and recorded Qwen3 4B comparison.
+Additional local models remain optional; none were downloaded. Non-reasoning
+selection is the first measured tuning change. Small mechanical checks and
+schema-valid tool arguments do not certify general model-answer correctness.
 
 Items 4 and 5 were subsequently authorised and implemented. The complete design,
 resource bounds, token-estimation limit and permission/freshness rules are in

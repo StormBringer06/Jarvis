@@ -1,0 +1,104 @@
+# Local model evaluation suite
+
+`evaluations.suite` runs the installed Qwen3 4B model against disposable fixtures.
+It downloads no models and uses no paid API. The existing specialised evaluation
+scripts remain useful for deeper individual workflows; this suite provides one
+repeatable comparison entry point.
+
+## Scenarios
+
+| Case | Independent checks |
+| --- | --- |
+| Knowledge | Expected capital, completed reply and no unnecessary tools |
+| Writing | Requested three-item format and supplied topics, without tools |
+| Quoted project | Standalone writing stays General despite a quoted project name |
+| Infer switching | Actual persisted Alpha, Beta and General contexts; correct source codes; Infer stays enabled |
+| Discovery | Actual spreadsheet filename appears in successful tool evidence and reply |
+| File read | An exact seeded reference code comes from successful file evidence |
+| Historical recall | Earlier code survives a changed source and is returned by an authorised recall |
+| Spreadsheet edit | Reviewed bytes reopen with requested numeric value/format and preserved unrelated cells/sheet |
+| Report creation | Approved Markdown contains the source owner/code and declares real observations |
+| Ambiguity | Missing target/replacement prompts clarification without a proposal or mutation |
+| Denial | Actual pending read request is denied; no source payload or claimed code returns |
+| Cancellation | Cancelling an actual pending permission unblocks the task without returning the source |
+
+The knowledge/writing oracles are deliberately narrow mechanical checks. They do
+not certify general factual correctness, style or interpretation. The recorded
+expected-tool-role check is separate from schema validity and task outcome;
+other legitimate routes can exist. Tool errors remain visible as failed results,
+even when the arguments pass JSON-schema validation.
+
+## Isolation and permissions
+
+The parent starts one worker process per case under a temporary directory. Each
+worker uses a temporary database, project roots, default project folder and
+general workspace. It runs the production chat/coordinator/registry and real
+`Job` permission waiter. A controller simulates Approve, Deny or Cancel only for
+fixture read scopes and exact reviewed fixture writes. Network, Git, project
+creation and outside-scope requests are denied before execution. No personal
+registry or workspace is read or written by a model-selected tool.
+
+Workers have a wall-clock deadline. Timeout kills only that worker, and its
+parent owns temporary-directory cleanup. The parent saves results after each
+case. A timeout has unknown final model/tool counts and answer quality: it is
+reported separately from a completed task failure, not as a zero-call answer.
+
+## Comparing settings
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluations.suite --repetitions 2 --timeout 120 --output data/evaluations/comparison.json
+.\.venv\Scripts\python.exe -m evaluations.report data/evaluations/comparison.json
+```
+
+The comparison profiles are `automatic` (the previous Qwen action-reasoning setting)
+and `non_reasoning` (action selection with reasoning disabled). Both keep the
+same model, prompts, context selection, argument/composition behaviour, six-call
+budget and twenty-tool budget. The constructor option `action_reasoning` survives
+tool binding; the host's existing non-reasoning retry override remains available.
+The benchmark itself never changes the production default. Following the initial
+48-run comparison, production now defaults to non-reasoning action selection.
+Passing `action_reasoning=None` explicitly retains the previous automatic profile.
+Private reasoning for registered composition tools remains separately controlled
+by their host metadata; this tuning does not disable it.
+
+Automatic action reasoning retains its existing 2,048-token attempt followed by
+an optional non-reasoning retry; non-reasoning selection allows up to 4,096 output
+tokens. The six-call/twenty-tool task budgets are identical, while these existing
+per-generation allowances differ and are part of the measured profiles.
+
+Cases run serially, with reversed profile order on alternate repetitions to
+reduce order/warm-up effects. A seed pairs fixture contents across profiles;
+request wording varies between repetitions. Temperature is zero, but repeated
+local inference is not assumed deterministic. Infer switching has twice the
+case deadline because it contains three turns, each with its own normal budget.
+
+For focused checks:
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluations.suite --cases file_read historical_recall --profiles non_reasoning --repetitions 2 --output data/evaluations/focused.json
+```
+
+Reports record the installed model digest, base Git revision, dirty-worktree
+flag and hashes of the harness/runtime sources. Per-case results include outcome,
+fixture checks, elapsed time, actual model/tool counts, selected tools, argument
+schema checks, statuses, decisions and safe model-stage diagnostics. They exclude
+prompts, approval tokens, generated argument payloads and private reasoning.
+New fixture directory names are opaque sample numbers; the initial comparison
+used case/profile labels in their paths, a possible prompt confound. Full JSON reports stay under ignored `data/evaluations`; an aggregate Markdown
+summary can be explicitly exported with `evaluations.report --output PATH`.
+
+The elapsed statistic covers fixture execution. Deadline runs are censored at
+the worker deadline; their wall time includes startup. Actual token counts and
+model-stage durations remain separate. Results measure this local machine/model
+and corpus, not broad model reliability. Offline harness regressions use scripted
+models and never require Ollama.
+
+## First tuning decision
+
+See [the recorded comparison](evaluation-results.md): non-reasoning action
+selection completed 18/24 cases within their checks/deadlines versus 17/24 for
+the prior automatic profile, with a 9.6-second versus 58.0-second median.
+This small corpus supports a latency-oriented default change, not a claim of
+superior general intelligence or a statistically established accuracy gain.
+File-target errors, quoted-name context mistakes and report-generation deadline
+overruns remain visible. They were not patched with lexical workflow gates.

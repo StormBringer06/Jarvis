@@ -17,15 +17,16 @@ from langchain_ollama import ChatOllama
 class LocalAgentModel:
     structured_actions = True
 
-    def __init__(self, chat=None, tools=(), *, model="qwen3:4b"):
+    def __init__(self, chat=None, tools=(), *, model="qwen3:4b", action_reasoning: bool | None = False):
         self.chat = chat if chat is not None else ChatOllama(
             model=model, temperature=0, reasoning=False, num_ctx=12288,
             num_predict=4096, client_kwargs={"timeout": 120})
         self.model = self.chat.model
         self.tools = tuple(tools)
+        self.action_reasoning = action_reasoning
 
     def bind_tools(self, tools):
-        return LocalAgentModel(self.chat, tools)
+        return LocalAgentModel(self.chat, tools, action_reasoning=self.action_reasoning)
 
     def select_context(self, task, projects, *, previous_project=None, history=()):
         """Choose metadata-only context before scoped history or tools are loaded."""
@@ -152,7 +153,8 @@ class LocalAgentModel:
         # Avoid mixing Ollama's native XML tool protocol with the JSON decision
         # protocol. Supply an explicit ledger of actual tool evidence instead.
         state = self.ledger(messages)
-        use_reasoning = self.model.casefold().startswith("qwen3") if reasoning is None else reasoning
+        use_reasoning = (self.model.casefold().startswith("qwen3") if self.action_reasoning is None
+                         else self.action_reasoning) if reasoning is None else reasoning
         # Preserve every tool name/input. Shorten descriptions only when the full
         # prompt cannot otherwise leave space for the request and reference data.
         original_catalogue = json.dumps(selection_catalogue, ensure_ascii=False)

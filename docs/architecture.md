@@ -291,3 +291,21 @@ terminate a process. If this exceeds the launcher's twenty-second wait, the user
 is told to wait and reopen Jarvis rather than starting a competing server.
 Browser tabs still share the selected chat; stale-scope rejection prevents silent
 attachment redirection, rather than introducing per-tab sessions.
+
+## Evaluating model behaviour
+
+The [local evaluation suite](evaluations.md) compares actual outcomes in temporary
+projects using the production coordinator, registry and permission waiters.
+Recorded checks distinguish completed answers, tool/argument protocol validity,
+source evidence, approved file bytes and deadline overruns. Seeded fixtures,
+repetitions, model digest and runtime hashes make results inspectable. Reports
+exclude private reasoning and remain separate from personal task history.
+
+The first 48-run comparison selected non-reasoning action selection as the
+production default for latency: 18/24 checked runs versus 17/24 for automatic
+reasoning, with medians of 9.6 and 58.0 seconds respectively. Context inference
+and registered composition reasoning are unchanged; automatic action reasoning
+remains explicitly selectable in the adapter and evaluation suite. The small
+corpus does not establish broad model competence. Known file-target/context
+errors and report deadline overruns remain unresolved, rather than hidden by
+fixed request-wording rules. See [the results](evaluation-results.md).

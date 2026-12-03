@@ -283,3 +283,7 @@ shortcuts out of Git. See `.gitignore` and [the project workflow](AGENTS.md).
 - [Public web-page retrieval](docs/web.md)
 - [Local Git through MCP](docs/mcp.md)
 - [CLI conversations and project management](docs/chat.md)
+
+For repeatable model-quality and latency comparisons, see the
+[local evaluation suite](docs/evaluations.md). It uses disposable projects,
+independent task checks and the installed model, with no paid API or personal data.
