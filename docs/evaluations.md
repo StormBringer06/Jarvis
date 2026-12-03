@@ -82,7 +82,11 @@ Reports record the installed model digest, base Git revision, dirty-worktree
 flag and hashes of the harness/runtime sources. Per-case results include outcome,
 fixture checks, elapsed time, actual model/tool counts, selected tools, argument
 schema checks, statuses, decisions and safe model-stage diagnostics. They exclude
-prompts, approval tokens, generated argument payloads and private reasoning.
+prompts, approval tokens, content-bearing argument payloads and private reasoning.
+Bounded synthetic `relative_path`, `start_line` and `end_line` fields are retained
+for diagnosing file-target mistakes; they come only from disposable fixtures.
+Argument checks are also streamed so deadline reports can retain partial locator
+checks without inventing final model/tool counters.
 New fixture directory names are opaque sample numbers; the initial comparison
 used case/profile labels in their paths, a possible prompt confound. Full JSON reports stay under ignored `data/evaluations`; an aggregate Markdown
 summary can be explicitly exported with `evaluations.report --output PATH`.
@@ -102,3 +106,6 @@ This small corpus supports a latency-oriented default change, not a claim of
 superior general intelligence or a statistically established accuracy gain.
 File-target errors, quoted-name context mistakes and report-generation deadline
 overruns remain visible. They were not patched with lexical workflow gates.
+
+The [file-argument follow-up](file-argument-results.md) records a scoped-path
+failure, schema-grounding correction and repeated successful controls.

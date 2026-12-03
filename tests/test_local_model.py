@@ -62,6 +62,8 @@ class LocalModelTests(unittest.TestCase):
         schema = self.chat.bind.call_args.kwargs["format"]
         self.assertEqual(set(schema["properties"]), {"relative_path", "value"})
         self.assertFalse(self.chat.bind.call_args.kwargs["reasoning"])
+        prompt = self.chat.invoke.call_args.args[0][0].content
+        self.assertEqual(json.loads(prompt.split("Selected argument schema:\n", 1)[1]), schema)
 
     def test_incomplete_argument_generation_never_dispatches(self):
         model = LocalAgentModel(self.chat).bind_tools([change_fixture])

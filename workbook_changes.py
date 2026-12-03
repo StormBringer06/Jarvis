@@ -1,4 +1,5 @@
 """Bounded, plan-driven XLSX edits. Untouched ZIP parts retain their contents."""
+from file_arguments import RelativePath
 from io import BytesIO
 import math
 import posixpath
@@ -875,7 +876,7 @@ def review_plan(before, after, plan):
 
 def create_workbook_edit_tools(project_id, session_id=None):
     @tool(response_format="content_and_artifact")
-    def propose_workbook_changes(relative_path: str, changes: WorksheetChanges) -> tuple:
+    def propose_workbook_changes(relative_path: RelativePath, changes: WorksheetChanges) -> tuple:
         """Propose custom XLSX tables, values, formulas and formatting; never saves directly.
 
         changes needs an exact sheet_name, or create_sheet for a new name. values is a rectangular matrix at start_cell;
@@ -913,7 +914,7 @@ def create_workbook_edit_tools(project_id, session_id=None):
 
 def create_new_workbook_tool(project_id, session_id=None):
     @tool(response_format="content_and_artifact")
-    def propose_new_workbook(relative_path: str, changes: WorksheetChanges) -> tuple:
+    def propose_new_workbook(relative_path: RelativePath, changes: WorksheetChanges) -> tuple:
         """Propose a new XLSX workbook inside the active project's main folder.
 
         Include its first worksheet name and requested values, formulas, table

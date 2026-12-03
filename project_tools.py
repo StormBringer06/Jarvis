@@ -1,3 +1,4 @@
+from file_arguments import RelativePath, StartLine, EndLine, file_argument_error
 
 import os
 from pathlib import Path
@@ -36,7 +37,7 @@ def create_project_tools(project_root: str, *, tool_prefix: str = "", single_fil
     if not root.is_dir():
         raise ValueError("Invalid project directory")
 
-    def safe_path(relative_path: str) -> Path:
+    def safe_path(relative_path: RelativePath) -> Path:
         path = resolve_read_path(root, relative_path)
         if attached_file is not None and path != attached_file:
             raise ValueError("The attached file scope does not include that path")
@@ -107,7 +108,7 @@ def create_project_tools(project_root: str, *, tool_prefix: str = "", single_fil
     @tool(tool_name("inspect_python_file"),
           description=f"Inspect Python structure in {scope_description} by parsing a bounded full file without executing it.",
           response_format="content_and_artifact")
-    def inspect_python_file(relative_path: str, query: str) -> tuple:
+    def inspect_python_file(relative_path: RelativePath, query: str) -> tuple:
         """Inspect Python structure relevant to a question, including bottom-of-file code.
 
         Parses the whole file without running it. Returns selected static facts
@@ -132,13 +133,13 @@ def create_project_tools(project_root: str, *, tool_prefix: str = "", single_fil
             return (f"{relative} - selected static facts from full-file parsing; "
                     "not full bodies or runtime verification:\n" + (content or "No function/graph facts found."), artifact)
         except (ValueError, OSError, UnicodeError, SyntaxError, RecursionError) as exc:
-            return f"File error: {exc}", {"ok": False}
+            return file_argument_error(relative_path, project_root, exc)
 
     @tool(tool_name("read_project_file"),
           description=f"Read supported source or text lines from {scope_description}; at most 120 lines and 2400 output characters.",
           response_format="content_and_artifact")
-    def read_project_file(relative_path: str, start_line: int = 1,
-                          end_line: int = 80) -> tuple:
+    def read_project_file(relative_path: RelativePath, start_line: StartLine = 1,
+                          end_line: EndLine = 80) -> tuple:
         """Read a source line range, 1-based, up to 120 lines and 2400 chars.
 
         Output states actual coverage; request subsequent ranges if partial.
@@ -152,7 +153,7 @@ def create_project_tools(project_root: str, *, tool_prefix: str = "", single_fil
                 raise ValueError("Unsupported file type")
 
             if not path.is_file():
-                raise ValueError("File not found")
+                return file_argument_error(relative_path, project_root, "File not found", code="not_found")
 
             with path.open("rb") as stream:
                 raw = stream.read(MAX_FILE_BYTES + 1)
@@ -184,7 +185,7 @@ def create_project_tools(project_root: str, *, tool_prefix: str = "", single_fil
             return header + "\n" + "\n".join(output), artifact
 
         except (ValueError, OSError, UnicodeError) as exc:
-            return f"File error: {exc}", {"ok": False}
+            return file_argument_error(relative_path, project_root, exc)
 
     @tool(tool_name("search_project_files"),
           description=f"Search readable source and text files in {scope_description} for an exact text fragment.",

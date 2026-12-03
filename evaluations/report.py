@@ -8,6 +8,11 @@ import statistics
 def render(report):
     profiles = report["configuration"]["profiles"]
     results = report["results"]
+    layout_note = ("This run uses opaque sample directories so case/profile labels do not appear in project metadata. "
+        "Absolute fixture paths and observation IDs can still differ between isolated runs."
+        if report["configuration"].get("fixture_layout") == "opaque_sequence" else
+        "This run used case/profile-labelled fixture directories, a possible prompt confound. "
+        "Future runs use opaque sample directories to avoid those labels appearing in project metadata.")
     lines = ["# Local model evaluation results", "",
         f"Model: `{report['model']['name']}`; digest `{report['model']['digest']}`.", "",
         f"Fixture seed: `{report['seed']}`. Base revision: `{report['git_revision']}`. "
@@ -44,9 +49,7 @@ def render(report):
         "fixtures are paired across profiles; request wording varies between repetitions. "
         "Temperature is zero, but repeated local inference is not assumed to be deterministic. "
         "This measures the current machine and model, not universal performance.", "",
-        "The initial comparison used case/profile-labelled fixture directories. Future runs "
-        "use opaque sample directories to avoid those labels appearing in project metadata. "
-        "Absolute fixture paths and observation IDs can still differ between isolated runs.", "",
+        layout_note, "",
         "The automatic profile retains the existing 2,048-token reasoning attempt and optional "
         "non-reasoning retry; non-reasoning action selection allows up to 4,096 generated tokens. "
         "Both profiles keep the same six-model-call and twenty-tool task limits.", "",

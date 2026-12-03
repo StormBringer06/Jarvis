@@ -1,4 +1,5 @@
 """The model can propose exact edits; it cannot approve or apply them."""
+from file_arguments import RelativePath
 from langchain_core.tools import tool
 from typing import Literal
 from editing import propose_edit, propose_file_creation
@@ -6,7 +7,7 @@ from editing import propose_edit, propose_file_creation
 
 def create_edit_tools(project_id, session_id=None, *, evidence_resolver=None):
     @tool(response_format="content_and_artifact")
-    def propose_text_edit(relative_path: str, old_text: str, new_text: str) -> tuple:
+    def propose_text_edit(relative_path: RelativePath, old_text: str, new_text: str) -> tuple:
         """Prepare one exact text replacement matching once in an existing UTF-8 project file.
 
         No project file is changed. The host will display a full diff for separate
@@ -19,7 +20,7 @@ def create_edit_tools(project_id, session_id=None, *, evidence_resolver=None):
         except Exception as exc:
             return f"Edit proposal failed: {type(exc).__name__}: {exc}", {"ok": False}
     @tool(response_format="content_and_artifact")
-    def propose_new_text_file(relative_path: str, content: str,
+    def propose_new_text_file(relative_path: RelativePath, content: str,
                               content_basis: Literal["user_supplied", "generated", "source_based", "mixed"],
                               source_observations: list[str] | None = None) -> tuple:
         """Propose a NEW .txt, .md or .csv file in the current project's main folder.

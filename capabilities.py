@@ -132,7 +132,18 @@ class ToolRegistry:
         self._tools[tool.name] = RegisteredTool(tool, effect, root, permission_url, permission_query)
 
     def available(self, policy: Policy):
-        return [entry.tool for entry in self._tools.values() if policy.available(entry.effect, entry.root)]
+        # Bind model-visible scope from trusted registration, not adapter claims.
+        # Copy the view so shared tool objects cannot retain another registry's root.
+        result = []
+        for entry in self._tools.values():
+            if not policy.available(entry.effect, entry.root):
+                continue
+            selected = entry.tool
+            if entry.root and "relative_path" in selected.args:
+                selected = selected.model_copy(update={"metadata": {
+                    **(selected.metadata or {}), "file_scope": {"root": entry.root}}})
+            result.append(selected)
+        return result
 
     def retained_inventory(self):
         """Metadata only; recalled payloads still require normal dispatch permission."""

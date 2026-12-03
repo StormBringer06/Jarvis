@@ -4,6 +4,7 @@ Use bounded schema-constrained decisions and separate typed argument generation.
 Host registries remain the authority for tool dispatch.
 """
 from context_budget import fit_reference, ContextBudgetError, estimate_tokens, FRAMING_RESERVE
+from file_arguments import scope_reference
 from diagnostics import ContextChoice, GenerationFailure
 import json
 from pathlib import Path
@@ -225,13 +226,26 @@ class LocalAgentModel:
             "Selected tool: " + definition["name"] + ". " + definition.get("description", "")
             + "\nHost instructions:\n" + "\n".join(str(m.content) for m in messages if isinstance(m, SystemMessage)))
         state = self.ledger(messages)
+        if "relative_path" in definition["parameters"].get("properties", {}):
+            scope = (selected_tool.metadata or {}).get("file_scope", {})
+            if scope.get("root"):
+                file_reference = scope_reference(scope["root"], messages)
+                # This is host-provided scope/locator metadata, not a source read
+                # or a restriction to listed paths. User-supplied names still work.
+                prompt += "\nSelected file scope and path convention:\n" + json.dumps(
+                    {key: value for key, value in file_reference.items() if key != "known_paths"}, ensure_ascii=False)
+                state["conversation_and_tool_evidence"].append(dict(role="file_locators", priority=95,
+                    content=json.dumps(file_reference["known_paths"], ensure_ascii=False)))
         compose = bool((selected_tool.metadata or {}).get("requires_composition"))
-        user = fit_reference(prompt + json.dumps(definition["parameters"], ensure_ascii=False),
+        # The format grammar constrains JSON; field semantics must also reach
+        # the model as prompt text. Budget this exact schema once, not twice.
+        prompt += "\nSelected argument schema:\n" + json.dumps(definition["parameters"], ensure_ascii=False)
+        user = fit_reference(prompt,
             state["current_request"], state["conversation_and_tool_evidence"], 4096)
         result = self.chat.bind(format=definition["parameters"], reasoning=compose and self.model.casefold().startswith("qwen3"),
             options=dict(num_ctx=12288, num_predict=4096, temperature=0)).invoke([SystemMessage(content=prompt), HumanMessage(content=user)])
         result.response_metadata["jarvis_context_budget"] = dict(
-            estimated_input_tokens=estimate_tokens(prompt + json.dumps(definition["parameters"], ensure_ascii=False) + user),
+            estimated_input_tokens=estimate_tokens(prompt + user),
             shortened=user.shortened)
         if result.response_metadata.get("done_reason") == "length":
             return AIMessage(content="", response_metadata=result.response_metadata, usage_metadata=result.usage_metadata)

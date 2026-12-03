@@ -32,6 +32,19 @@ formatting through the existing host review, byte backup, approval and rollback
 lifecycle. `spreadsheet_editing.py` retains the simpler demonstration-table tool
 for semantic selection and the explicit CLI workflow.
 `scoped_files.py` shares path restrictions with source-file tools.
+`file_arguments.py` supplies a common relative-path contract and positive source
+line fields for scoped readers/proposals. Model-visible tool copies carry the
+trusted registry root, without mutating shared tools or opening source files.
+During argument generation, the actual selected JSON schema is included in the
+prompt as well as the constrained-output format. This exposes field descriptions,
+defaults and types to the model. The exact schema text is budgeted once.
+Already-returned successful file locators from the same scope can accompany the
+request; missing locators never force a read or block a user-supplied filename.
+Source-reader errors retain the rejected path, actual scope and correction
+contract as structured failure feedback. No prefix is stripped, no alternative
+path is guessed and no extra file is searched or opened automatically. Paths
+such as `Beta/notes.txt` remain valid when Beta is a real subfolder within the
+selected scope. All dispatch still uses the original permission-controlled tool.
 `web_tools.py` handles bounded public HTTPS reads with exact per-task URL grants
 and public search with exact per-task query grants. Search-result URLs are never
 opened automatically.
@@ -309,3 +322,11 @@ remains explicitly selectable in the adapter and evaluation suite. The small
 corpus does not establish broad model competence. Known file-target/context
 errors and report deadline overruns remain unresolved, rather than hidden by
 fixed request-wording rules. See [the results](evaluation-results.md).
+
+The argument-schema prompt grounding follows the [Ollama structured-output
+guidance](https://docs.ollama.com/capabilities/structured-outputs), which recommends
+supplying the schema in the prompt alongside the format constraint. This is a
+general tool-argument change, not a rule selecting workflows from user phrases.
+
+See the [file-argument evaluation](file-argument-results.md) for the reproduced
+failure, intermediate attempt and final repeated checks.

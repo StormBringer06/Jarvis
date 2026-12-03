@@ -65,6 +65,8 @@ class EvaluationSuiteTests(unittest.TestCase):
     def test_partial_progress_can_be_parsed_after_worker_timeout(self):
         events = parse_events(b'{"kind":"progress","stage":"preparing"}\n{"unfinished":')
         self.assertEqual(events, [dict(kind="progress", stage="preparing")])
+        partial = parse_events('{"kind":"argument_check","record":{"file_arguments":{"relative_path":"Beta/notes.txt"}}}\n{"unfinished":')
+        self.assertEqual(partial[0]["record"]["file_arguments"]["relative_path"], "Beta/notes.txt")
 
     def test_aggregate_report_excludes_raw_fixture_and_model_payloads(self):
         result = self.run_fixture("knowledge", self.model(AIMessage(content="Paris.")))

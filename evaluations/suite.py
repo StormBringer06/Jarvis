@@ -47,7 +47,7 @@ def emit(kind, **values):
 
 
 class ObservedModel:
-    """Observe protocol validity without changing dispatch or retaining arguments."""
+    """Observe protocol validity and bounded synthetic locators, never content."""
     structured_actions = True
 
     def __init__(self, delegate, trace=None, available=()):
@@ -66,8 +66,12 @@ class ObservedModel:
             schema = self.available.get(call["name"])
             needs_arguments = response.additional_kwargs.get("argument_generation_required")
             self.trace.append(dict(phase=phase, tool=call["name"], registered=schema is not None,
+                file_arguments={key: value[:240] if isinstance(value, str) else value
+                    for key, value in call["args"].items() if key in {"relative_path", "start_line", "end_line"}
+                    and (isinstance(value, str) or type(value) is int)},
                 arguments_valid=None if needs_arguments else bool(schema is not None
                     and Draft202012Validator(schema).is_valid(call["args"]))))
+            emit("argument_check", record=self.trace[-1])
         return response
 
     def invoke(self, *args, **kwargs):
@@ -286,7 +290,7 @@ def parse_events(raw):
             value = json.loads(line)
         except (ValueError, TypeError):
             continue
-        if isinstance(value, dict) and value.get("kind") in {"progress", "result"}:
+        if isinstance(value, dict) and value.get("kind") in {"progress", "result", "argument_check"}:
             events.append(value)
     return events
 
@@ -320,7 +324,9 @@ def run_suite(args):
         git_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         dirty_worktree=bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True)),
         source_sha256={name: sha256((ROOT / name).read_bytes()).hexdigest() for name in
-            ("evaluations/suite.py", "local_model.py", "coordinator.py", "capabilities.py", "context_budget.py", "project_selection.py")},
+            ("evaluations/suite.py", "local_model.py", "coordinator.py", "capabilities.py", "context_budget.py", "project_selection.py",
+             "file_arguments.py", "project_tools.py", "spreadsheet_tools.py", "edit_tools.py",
+             "spreadsheet_editing.py", "workbook_changes.py")},
         configuration=dict(profiles=args.profiles, repetitions=args.repetitions, case_timeout_seconds=args.timeout,
                            max_models=6, max_tools=20, context_tokens=12288, fixture_layout="opaque_sequence",
                            action_generation_tokens={"automatic": 2048, "non_reasoning": 4096}), results=[])
@@ -350,7 +356,7 @@ def run_suite(args):
                             final = dict(outcome="harness_error", error_type="WorkerError")
                     except subprocess.TimeoutExpired as exc:
                         events = parse_events(exc.output)
-                        final = dict(outcome="timed_out", last_stage=next((e["stage"] for e in reversed(events)
+                        final = dict(outcome="timed_out", partial_argument_checks=[e["record"] for e in events if e["kind"] == "argument_check"], last_stage=next((e["stage"] for e in reversed(events)
                             if e["kind"] == "progress"), None))
                     if final["outcome"] not in {"passed", "failed"}:
                         final.update(case=case, profile=profile, repetition=repetition, seed=args.seed,

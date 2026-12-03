@@ -1,4 +1,5 @@
 """Bounded, read-only XLSX inspection. Never evaluates formulas or saves workbooks."""
+from file_arguments import RelativePath
 from contextlib import ExitStack
 from datetime import date, datetime, time, timedelta
 from io import BytesIO
@@ -24,7 +25,7 @@ MAX_ROW = 10_000
 MAX_OUTPUT_CHARS = 6000
 
 
-def _snapshot(root: Path, relative_path: str, single_file: Path | None = None) -> bytes:
+def _snapshot(root: Path, relative_path: RelativePath, single_file: Path | None = None) -> bytes:
     path = resolve_read_path(root, relative_path)
     if single_file is not None and path != single_file:
         raise ValueError("The attached file scope does not include that path")
@@ -119,7 +120,7 @@ def create_spreadsheet_tools(read_root: str, *, tool_prefix: str = "", single_fi
     @tool(tool_name("inspect_workbook"),
           description=f"Inspect bounded XLSX sheet metadata in {scope_description}; does not change or calculate the workbook.",
           response_format="content_and_artifact")
-    def inspect_workbook(relative_path: str) -> tuple:
+    def inspect_workbook(relative_path: RelativePath) -> tuple:
         """List an XLSX workbook's sheets and declared dimensions without changing it."""
         try:
             raw = _snapshot(root, relative_path, attached_file)
@@ -139,7 +140,7 @@ def create_spreadsheet_tools(read_root: str, *, tool_prefix: str = "", single_fi
     @tool(tool_name("read_workbook_range"),
           description=f"Read one bounded XLSX range in {scope_description}; formulas and cached values stay separate and are not recalculated.",
           response_format="content_and_artifact")
-    def read_workbook_range(relative_path: str, sheet_name: str, cell_range: str = "A1:F10") -> tuple:
+    def read_workbook_range(relative_path: RelativePath, sheet_name: str, cell_range: str = "A1:F10") -> tuple:
         """Read one XLSX range, preserving formulas and cached values separately.
 
         At most 200 requested cells, 20 columns, 50 rows, within the first 10000
