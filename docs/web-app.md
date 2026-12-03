@@ -148,6 +148,15 @@ preparing, waiting for permission and saving. Recent progress is held in memory
 and contains no private reasoning. Tool and edit receipts remain the durable
 audit evidence.
 
+While the local model generates an action or tool arguments, the activity area
+shows the generation stage and elapsed time. File-content generation appears as
+**Composing the complete file content**. These are host status messages, not
+streamed drafts or private reasoning. **Cancel** discards unfinished generation
+and closes its stream at the next received chunk. Waiting for the first chunk
+or a stalled connection can delay this until the local request resumes or times
+out. No partial document is proposed or written. A complete proposal still needs
+its normal separate approval.
+
 ## Local execution and limits
 
 The server binds only to `127.0.0.1`, validates Host and Origin headers, requires

@@ -41,6 +41,20 @@ class ContextPackingTests(unittest.TestCase):
         self.assertIn("recent facts", packed)
         self.assertNotIn("Excerpt truncated", packed)
 
+    def test_latest_tool_minimum_can_require_catalogue_compaction(self):
+        records = [dict(role="tool", content="Important evidence " * 100)]
+        with self.assertRaisesRegex(ContextBudgetError, "latest tool result"):
+            fit_reference("x" * 1600, "question", records, 1000,
+                          context_tokens=3000, minimum_tool_characters=1024)
+        packed = fit_reference("brief catalogue", "question", records, 1000,
+                               context_tokens=3000, minimum_tool_characters=1024)
+        self.assertIn("Important evidence", packed)
+
+    def test_evidence_reservation_does_not_require_a_tool_call(self):
+        packed = fit_reference("instructions", "Write supplied text", [], 1000,
+                               minimum_tool_characters=1024)
+        self.assertIn("Write supplied text", packed)
+
 
 class RetainedSourceTests(unittest.TestCase):
     def setUp(self):

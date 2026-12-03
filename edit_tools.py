@@ -1,7 +1,8 @@
 """The model can propose exact edits; it cannot approve or apply them."""
 from file_arguments import RelativePath
 from langchain_core.tools import tool
-from typing import Literal
+from typing import Literal, Annotated
+from pydantic import Field
 from editing import propose_edit, propose_file_creation
 
 
@@ -20,9 +21,12 @@ def create_edit_tools(project_id, session_id=None, *, evidence_resolver=None):
         except Exception as exc:
             return f"Edit proposal failed: {type(exc).__name__}: {exc}", {"ok": False}
     @tool(response_format="content_and_artifact")
-    def propose_new_text_file(relative_path: RelativePath, content: str,
-                              content_basis: Literal["user_supplied", "generated", "source_based", "mixed"],
-                              source_observations: list[str] | None = None) -> tuple:
+    def propose_new_text_file(relative_path: RelativePath, content: Annotated[str, Field(
+                              description="Complete output text, using facts already supplied or actually obtained. This tool cannot read sources or gather missing information.")],
+                              content_basis: Annotated[Literal["user_supplied", "generated", "source_based", "mixed"], Field(
+                                  description="user_supplied: actual facts/text inline in the user message, not source filenames or instructions. source_based: facts obtained from files/pages. generated: requested hypothetical examples/templates. mixed: sources plus generated material.")],
+                              source_observations: Annotated[list[str] | None, Field(
+                                  description="Exact current-task observation IDs supporting source-based/mixed content. Not filenames or invented IDs. Empty is allowed for user-supplied/generated content.")] = None) -> tuple:
         """Propose a NEW .txt, .md or .csv file in the current project's main folder.
 
         Stores supplied content only: never opens, reads or summarises sources.
@@ -46,8 +50,12 @@ def create_edit_tools(project_id, session_id=None, *, evidence_resolver=None):
         try:
             identifiers = source_observations or []
             if content_basis in {"source_based", "mixed"} and not identifiers:
-                raise ValueError("Source-based content needs source observation IDs. Available evidence is insufficient; "
-                                 "obtain the missing information with suitable tools, then retry")
+                message = ("Source-based content needs source observation IDs. Available evidence is insufficient; "
+                           "obtain the missing information with suitable tools, then retry")
+                return message, {"ok": False, "kind": "proposal_input_error", "error": {
+                    "code": "missing_source_evidence", "message": message,
+                    "correction": "Gather missing facts and their actual observation IDs, or ask for missing information. "
+                                  "A rejected proposal has not gathered those facts. No file was proposed."}}
             if identifiers and evidence_resolver is None:
                 raise ValueError("No current-task source observations are available")
             sources = evidence_resolver(identifiers) if evidence_resolver else []
@@ -60,5 +68,5 @@ def create_edit_tools(project_id, session_id=None, *, evidence_resolver=None):
                                  else "No tool-source references declared; factual support has not been verified"}
         except Exception as exc:
             return f"File proposal failed: {type(exc).__name__}: {exc}", {"ok": False}
-    propose_new_text_file.metadata = {"requires_composition": True}
+    propose_new_text_file.metadata = {"requires_composition": True, "composition_fields": ["content"]}
     return [propose_text_edit, propose_new_text_file]

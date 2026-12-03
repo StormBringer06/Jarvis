@@ -5,10 +5,13 @@ Host registries remain the authority for tool dispatch.
 """
 from context_budget import fit_reference, ContextBudgetError, estimate_tokens, FRAMING_RESERVE
 from file_arguments import scope_reference
-from diagnostics import ContextChoice, GenerationFailure
+from diagnostics import ContextChoice, GenerationFailure, ModelCancelled
 import json
 from pathlib import Path
 from uuid import uuid4
+from copy import deepcopy
+from time import monotonic
+from langchain_core.messages.utils import message_chunk_to_message
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -18,16 +21,58 @@ from langchain_ollama import ChatOllama
 class LocalAgentModel:
     structured_actions = True
 
-    def __init__(self, chat=None, tools=(), *, model="qwen3:4b", action_reasoning: bool | None = False):
+    def __init__(self, chat=None, tools=(), *, model="qwen3:4b", action_reasoning: bool | None = False, composition_reasoning: bool = True):
         self.chat = chat if chat is not None else ChatOllama(
             model=model, temperature=0, reasoning=False, num_ctx=12288,
             num_predict=4096, client_kwargs={"timeout": 120})
         self.model = self.chat.model
         self.tools = tuple(tools)
         self.action_reasoning = action_reasoning
+        self.composition_reasoning = composition_reasoning
+        self._policy = None
 
     def bind_tools(self, tools):
-        return LocalAgentModel(self.chat, tools, action_reasoning=self.action_reasoning)
+        bound = LocalAgentModel(self.chat, tools, action_reasoning=self.action_reasoning,
+                                composition_reasoning=self.composition_reasoning)
+        bound._policy = self._policy
+        return bound
+
+    def for_task(self, policy):
+        """Bind callbacks to this task's copy, never to a shared model instance."""
+        bound = self.bind_tools(self.tools)
+        bound._policy = policy
+        return bound
+
+    def _generate(self, bound, messages, stage):
+        """Stream host progress and cancellation checks, never draft/reasoning text."""
+        gate = getattr(self._policy, "permission_gate", None)
+        def check_cancelled():
+            if getattr(gate, "cancelled", False) is True:
+                raise ModelCancelled("Task cancelled during local generation")
+        check_cancelled()
+        if gate is None:
+            return bound.invoke(messages)
+        label = "Composing the complete file content" if stage == "composing" else "Generating the local response"
+        self._policy.report_progress(stage, label)
+        started, last_progress = monotonic(), monotonic()
+        stream = bound.stream(messages)
+        combined = None
+        try:
+            for chunk in stream:
+                check_cancelled()
+                combined = chunk if combined is None else combined + chunk
+                now = monotonic()
+                if now - last_progress >= 2:
+                    self._policy.report_progress(stage, f"{label} ({int(now - started)} seconds elapsed)")
+                    last_progress = now
+            check_cancelled()
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+        if combined is None or combined.response_metadata.get("done_reason") not in {"stop", "length"}:
+            raise ValueError("The local model stream ended without a completion marker")
+        return message_chunk_to_message(combined)
 
     def select_context(self, task, projects, *, previous_project=None, history=()):
         """Choose metadata-only context before scoped history or tools are loaded."""
@@ -101,7 +146,11 @@ class LocalAgentModel:
         # Selection needs capabilities and input names, not deeply nested argument
         # schemas. The complete selected schema is supplied during argument generation.
         selection_catalogue = [dict(name=item["name"], description=item["description"],
-                                    inputs=list(item["parameters"].get("properties", {}))) for item in catalogue]
+            inputs=list(item["parameters"].get("properties", {})),
+            required_inputs={name: field.get("description", "")[:180]
+                for name, field in item["parameters"].get("properties", {}).items()
+                if name in item["parameters"].get("required", []) and field.get("description")})
+            for item in catalogue]
         names = [item["name"] for item in catalogue]
         schema = dict(type="object", properties={
             "objective": {"type": "string", "maxLength": 600,
@@ -112,7 +161,7 @@ class LocalAgentModel:
         instruction = SystemMessage(content=(
             "You are Jarvis. Infer the user's objective and return one JSON decision. "
             "In objective, briefly connect the actual request, known facts and next step before choosing the action. "
-            "Answer greetings, general questions and writing directly, without tools. "
+            "Answer greetings, general questions and self-contained conversational writing directly. Use capable tools for requested external artefacts. "
             "For file facts/actions choose an appropriate listed tool. Use existing tool results; "
             "Registered attachments are separate read-only scopes. Use their attached_ tools and exact filenames "
             "from the current attachment inventory. An empty main-folder listing says nothing about attachments. "
@@ -149,7 +198,7 @@ class LocalAgentModel:
             "Do not claim a listed tool is unavailable. Final text must address the user, never narrate what you should do. "
             "First assess whether the actual evidence already fulfils the current request. "
             "Choose answer in that case, even when other tools remain available. "
-            "Tool catalogue: " + json.dumps(selection_catalogue, ensure_ascii=False)
+            "Decision schema: " + json.dumps(schema, ensure_ascii=False) + "\nTool catalogue: " + json.dumps(selection_catalogue, ensure_ascii=False)
             + "\nHost instructions:\n" + "\n".join(str(m.content) for m in messages if isinstance(m, SystemMessage))))
         # Avoid mixing Ollama's native XML tool protocol with the JSON decision
         # protocol. Supply an explicit ledger of actual tool evidence instead.
@@ -160,27 +209,30 @@ class LocalAgentModel:
         # prompt cannot otherwise leave space for the request and reference data.
         original_catalogue = json.dumps(selection_catalogue, ensure_ascii=False)
         base_instruction = instruction.content
-        schema_text = json.dumps(schema, ensure_ascii=False)
         for description_limit in (500, 160, 60, 0):
-            compact = [{**entry, "description": entry["description"][:description_limit]} for entry in selection_catalogue]
+            compact = [{**entry, "description": entry["description"][:description_limit],
+                        "required_inputs": {key: value[:min(180, description_limit)]
+                                            for key, value in entry["required_inputs"].items()}}
+                       for entry in selection_catalogue]
             instruction = SystemMessage(content=base_instruction.replace(original_catalogue,
                 json.dumps(compact, ensure_ascii=False)))
             try:
-                user = fit_reference(instruction.content + schema_text, state["current_request"],
-                    state["conversation_and_tool_evidence"], 4096)
+                user = fit_reference(instruction.content, state["current_request"],
+                    state["conversation_and_tool_evidence"], 4096, minimum_tool_characters=1024)
                 break
             except ContextBudgetError:
                 if description_limit == 0:
                     raise
-        response = self.chat.bind(format=schema, reasoning=use_reasoning,
-            options=dict(num_ctx=12288, num_predict=2048 if use_reasoning else 4096, temperature=0)).invoke([instruction, HumanMessage(content=user)])
+        response = self._generate(self.chat.bind(format=schema, reasoning=use_reasoning,
+            options=dict(num_ctx=12288, num_predict=2048 if use_reasoning else 4096, temperature=0)),
+            [instruction, HumanMessage(content=user)], "thinking")
         response.response_metadata["jarvis_context_budget"] = dict(
-            estimated_input_tokens=estimate_tokens(instruction.content + schema_text + user), shortened=user.shortened)
+            estimated_input_tokens=estimate_tokens(instruction.content + user), shortened=user.shortened)
         if response.response_metadata.get("done_reason") == "length":
             return AIMessage(content="", response_metadata=response.response_metadata, usage_metadata=response.usage_metadata,
                              additional_kwargs={"retry_without_reasoning": bool(use_reasoning), "jarvis_stage": "action_selection"})
         decision = json.loads(response.content)
-        if (set(decision) != {"objective", "action", "arguments", "text"}
+        if (not isinstance(decision, dict) or set(decision) != {"objective", "action", "arguments", "text"}
                 or not isinstance(decision["objective"], str)
                 or not isinstance(decision["action"], str)
                 or not isinstance(decision["arguments"], dict) or not isinstance(decision["text"], str)):
@@ -206,7 +258,15 @@ class LocalAgentModel:
         """Build typed inputs for one selected tool; the coordinator counts this call."""
         call = selected.tool_calls[0]
         selected_tool = next(tool for tool in self.tools if tool.name == call["name"])
-        definition = convert_to_openai_tool(selected_tool)["function"]
+        definition = deepcopy(convert_to_openai_tool(selected_tool)["function"])
+        # Establish provenance and other inputs before generating a potentially
+        # long document. This changes schema order only, never tool semantics.
+        payload_fields = (selected_tool.metadata or {}).get("composition_fields", [])
+        properties = definition["parameters"].get("properties", {})
+        definition["parameters"]["properties"] = {
+            key: properties[key] for key in [
+                *(key for key in properties if key not in payload_fields),
+                *(key for key in properties if key in payload_fields)]}
         prompt = ("Construct arguments for the selected tool, matching the response schema exactly. "
             "Follow the selected tool's field descriptions and preserve the user's supplied data. "
             "Use exact filenames/worksheet names from the request or evidence. "
@@ -236,14 +296,35 @@ class LocalAgentModel:
                     {key: value for key, value in file_reference.items() if key != "known_paths"}, ensure_ascii=False)
                 state["conversation_and_tool_evidence"].append(dict(role="file_locators", priority=95,
                     content=json.dumps(file_reference["known_paths"], ensure_ascii=False)))
+        if "source_observations" in definition["parameters"].get("properties", {}):
+            references = (selected_tool.metadata or {}).get("source_references", [])
+            identifiers = (selected_tool.metadata or {}).get("source_observation_ids")
+            if identifiers is not None:
+                field = definition["parameters"]["properties"]["source_observations"]
+                for option in [field, *field.get("anyOf", [])]:
+                    if option.get("type") == "array":
+                        if identifiers:
+                            option["items"] = {"type": "string", "enum": identifiers}
+                        else:
+                            option["maxItems"] = 0
+
+            prompt += ("\nSource-reference contract: use exact observation IDs from actual returned evidence. "
+                "These IDs identify snapshots, not verified facts. No available observation means source-based facts "
+                "still need evidence; it does not justify inventing records or changing their content basis. "
+                "User-supplied and explicitly generated content do not require source observations.")
+            for record in references:
+                state["conversation_and_tool_evidence"].append(dict(role="source_reference", priority=96,
+                    content=json.dumps(record, ensure_ascii=False)))
         compose = bool((selected_tool.metadata or {}).get("requires_composition"))
         # The format grammar constrains JSON; field semantics must also reach
         # the model as prompt text. Budget this exact schema once, not twice.
         prompt += "\nSelected argument schema:\n" + json.dumps(definition["parameters"], ensure_ascii=False)
         user = fit_reference(prompt,
             state["current_request"], state["conversation_and_tool_evidence"], 4096)
-        result = self.chat.bind(format=definition["parameters"], reasoning=compose and self.model.casefold().startswith("qwen3"),
-            options=dict(num_ctx=12288, num_predict=4096, temperature=0)).invoke([SystemMessage(content=prompt), HumanMessage(content=user)])
+        result = self._generate(self.chat.bind(format=definition["parameters"],
+            reasoning=compose and self.composition_reasoning and self.model.casefold().startswith("qwen3"),
+            options=dict(num_ctx=12288, num_predict=4096, temperature=0)),
+            [SystemMessage(content=prompt), HumanMessage(content=user)], "composing" if compose else "preparing")
         result.response_metadata["jarvis_context_budget"] = dict(
             estimated_input_tokens=estimate_tokens(prompt + user),
             shortened=user.shortened)

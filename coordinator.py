@@ -13,7 +13,7 @@ from uuid import uuid4
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import StateGraph, START, END
 
-from diagnostics import model_step
+from diagnostics import model_step, ModelCancelled
 from records import TaskResult, ModelDiagnostic
 from capabilities import Budget, Effect, Policy, ToolRegistry
 from project_tools import ALLOWED_EXTENSIONS, create_project_tools
@@ -277,7 +277,7 @@ def agent(task: str, context: Context) -> TaskResult:
     import json
     messages = [SystemMessage(content=(
         "You are Jarvis, a general-purpose local assistant. Answer directly. "
-        "Answer stable general knowledge and writing requests from your own knowledge. "
+        "Answer stable general knowledge and self-contained conversational writing directly. Use appropriate evidence for source-based requests and tools for requested external artefacts/actions. "
         "Tools are needed for actions, file contents, or current external facts, not common knowledge. "
         "Use the provided tools when execution or file evidence is needed. "
         "Only the listed tools exist. You cannot directly edit files, run commands, "
@@ -482,6 +482,9 @@ def execute(state: State):
     else:
         try:
             result = capability.handler(state["task"], context)
+        except ModelCancelled:
+            result = TaskResult(capability.name, "partial", "unverified",
+                                "Task cancelled; no further operation was dispatched.")
         except Exception as exc:
             result = TaskResult(capability.name, "failed", "unverified",
                                 f"Task failed: {type(exc).__name__}: {exc}")
@@ -578,6 +581,8 @@ def _run_task(task: str, model, *, project=None, policy=None, capability="auto",
             continue
         registry.register(tool, Effect.COMPUTE if tool.name == "calculator" else Effect.WORKSPACE_READ)
     resolved_policy = policy if policy is not None else Policy()
+    if callable(getattr(type(model), "for_task", None)):
+        model = model.for_task(resolved_policy)
     if resolved_policy.available(Effect.PROJECT_CREATE):
         from project_creation import create_project_tool
         registry.register(create_project_tool(resolved_policy.permission_gate), Effect.PROJECT_CREATE)

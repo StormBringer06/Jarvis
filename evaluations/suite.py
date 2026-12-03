@@ -39,7 +39,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ("knowledge", "writing", "quoted_project", "infer_switching", "discovery",
          "file_read", "historical_recall", "spreadsheet_edit", "report_creation",
          "ambiguity", "denial", "cancellation")
-PROFILES = {"automatic": None, "non_reasoning": False}
+PROFILES = {"automatic": None, "non_reasoning": False, "composition_direct": False}
+COMPOSITION_REASONING = {"automatic": True, "non_reasoning": True, "composition_direct": False}
 
 
 def emit(kind, **values):
@@ -57,6 +58,11 @@ class ObservedModel:
 
     def bind_tools(self, available):
         return ObservedModel(self.delegate.bind_tools(available), self.trace, available)
+
+    def for_task(self, policy):
+        if not callable(getattr(type(self.delegate), "for_task", None)):
+            return self
+        return ObservedModel(self.delegate.for_task(policy), self.trace)
 
     def select_context(self, *args, **kwargs):
         return self.delegate.select_context(*args, **kwargs)
@@ -260,7 +266,7 @@ def run_case(case, profile, repetition, seed, root, model=None):
             patch.object(memory, "DEFAULT_PROJECTS_DIR", root / "projects"), \
             patch.object(coordinator, "WORKSPACE", workspace), patch.object(tools, "WORKSPACE", workspace):
         memory.init_database()
-        delegate = model if model is not None else LocalAgentModel(action_reasoning=PROFILES[profile])
+        delegate = model if model is not None else LocalAgentModel(action_reasoning=PROFILES[profile], composition_reasoning=COMPOSITION_REASONING[profile])
         observed = ObservedModel(delegate)
         fixture = Fixture(root, observed, case, repetition, seed)
         checks, relevant_tools = fixture.check()
@@ -275,7 +281,7 @@ def run_case(case, profile, repetition, seed, root, model=None):
                 for name in selected) if relevant_tools else not selected,
             tool_results=[dict(tool=r.name, status=r.status, kind=r.artifact.get("kind"),
                 adapter_ok=r.artifact.get("ok"),
-                feedback=r.content[:240] if r.status == "failed" and r.content.startswith("File error:") else None)
+                feedback=r.content.splitlines()[0][:240] if r.status == "failed" and r.content.startswith(("File error:", "File proposal failed:", "Source-based content needs")) else None)
                 for r in receipts],
             argument_checks=observed.trace, diagnostics=diagnostics,
             statuses=[r.status for r in fixture.results], decisions=fixture.decisions)
@@ -329,7 +335,8 @@ def run_suite(args):
              "spreadsheet_editing.py", "workbook_changes.py")},
         configuration=dict(profiles=args.profiles, repetitions=args.repetitions, case_timeout_seconds=args.timeout,
                            max_models=6, max_tools=20, context_tokens=12288, fixture_layout="opaque_sequence",
-                           action_generation_tokens={"automatic": 2048, "non_reasoning": 4096}), results=[])
+                           action_generation_tokens={name: 2048 if value is None else 4096 for name, value in PROFILES.items()},
+                           composition_reasoning=COMPOSITION_REASONING), results=[])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     def save():
         report["summary"] = summary(report["results"])
@@ -374,7 +381,7 @@ def run_suite(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
-    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(PROFILES))
+    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=["automatic", "non_reasoning"])
     parser.add_argument("--repetitions", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--seed", type=int, default=20261203)

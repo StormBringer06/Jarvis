@@ -142,6 +142,12 @@ class ToolRegistry:
             if entry.root and "relative_path" in selected.args:
                 selected = selected.model_copy(update={"metadata": {
                     **(selected.metadata or {}), "file_scope": {"root": entry.root}}})
+            if "source_observations" in selected.args:
+                from evidence import observation
+                references = {receipt.call_id: observation(receipt) for receipt in self.history
+                              if receipt.status == "succeeded" and receipt.artifact.get("observation")}
+                selected = selected.model_copy(update={"metadata": {
+                    **(selected.metadata or {}), "source_references": list(references.values())[-20:], "source_observation_ids": list(references)}})
             result.append(selected)
         return result
 

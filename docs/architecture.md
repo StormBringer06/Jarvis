@@ -40,6 +40,19 @@ prompt as well as the constrained-output format. This exposes field descriptions
 defaults and types to the model. The exact schema text is budgeted once.
 Already-returned successful file locators from the same scope can accompany the
 request; missing locators never force a read or block a user-supplied filename.
+Selection compacts catalogue descriptions further when necessary to leave room
+for the latest returned tool result. This does not require a read: it protects
+evidence only when a tool result already exists. New-file argument schemas expose
+current-task observation IDs, and place declared provenance before document text.
+The host still resolves every declared ID independently. Available IDs do not
+prove that the generated text uses them correctly or that its facts are accurate.
+
+UI action selection and argument generation consume local generation streams.
+Only fixed host progress messages are exposed; drafts and private reasoning are
+never published. Cancellation closes the stream at the next received chunk and
+discards the accumulated response. Empty or unterminated streams cannot dispatch
+tools. Task-specific callback bindings prevent concurrent tasks sharing gates.
+Existing model-call, context and output limits remain in force.
 Source-reader errors retain the rejected path, actual scope and correction
 contract as structured failure feedback. No prefix is stripped, no alternative
 path is guessed and no extra file is searched or opened automatically. Paths

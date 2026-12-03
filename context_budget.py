@@ -26,7 +26,7 @@ def estimate_tokens(text):
     return (ascii_bytes + 1) // 2 + len(text.encode("utf-8")) - ascii_bytes
 
 
-def fit_reference(instruction, request, records, output_tokens, *, context_tokens=CONTEXT_TOKENS):
+def fit_reference(instruction, request, records, output_tokens, *, context_tokens=CONTEXT_TOKENS, minimum_tool_characters=0):
     """Protect instructions/current request; admit recent records within the estimate.
 
     Whole records are preferred. Tool text can be excerpted, with explicit visible
@@ -75,6 +75,14 @@ def fit_reference(instruction, request, records, output_tokens, *, context_token
                 high = middle - 1
         if best and best["evidence_visibility"]["visible_characters"]:
             kept[index] = best
+    tool_indices = [index for index, record in enumerate(candidates) if record.get("role") == "tool"]
+    if minimum_tool_characters and tool_indices:
+        latest = tool_indices[-1]
+        required = min(minimum_tool_characters, len(candidates[latest].get("content", "")))
+        visible = kept.get(latest, {}).get("evidence_visibility", {}).get("visible_characters",
+                    len(kept.get(latest, {}).get("content", "")))
+        if latest not in kept or visible < required:
+            raise ContextBudgetError("The tool catalogue leaves insufficient context for the latest tool result. Compact the catalogue or narrow the request.")
     result = PackedReference(render(ordered()))
     result.shortened = len(kept) < len(candidates) or any(
         record.get("evidence_visibility", {}).get("excerpt_truncated") for record in kept.values())

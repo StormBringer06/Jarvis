@@ -125,6 +125,18 @@ class LocalModelTests(unittest.TestCase):
         self.assertEqual(ledger[-1]["tool"], "discover_fixture")
         self.assertEqual(ledger[-1]["status"], "success")
 
+    def test_catalogue_compacts_before_discarding_the_latest_short_tool_result(self):
+        tools = [discover_fixture.model_copy(update={"name": f"fixture_{index}", "description": "Capability " * 50})
+                 for index in range(24)]
+        self.reply()
+        evidence = "FACT-NONCE-735 " * 60
+        LocalAgentModel(self.chat).bind_tools(tools).invoke([HumanMessage(content="Use the returned facts"),
+            ToolMessage(content=evidence, name="fixture_0", tool_call_id="read")])
+        sent = self.chat.invoke.call_args.args[0]
+        self.assertIn(evidence, sent[-1].content)
+        self.assertNotIn("Excerpt truncated", sent[-1].content)
+        self.assertIn("fixture_23", sent[0].content)
+
     def test_private_reasoning_is_not_forwarded_to_tools_or_replies(self):
         self.reply("tool", "discover_fixture", text="")
         self.chat.invoke.return_value.additional_kwargs["reasoning_content"] = "private internal reasoning"

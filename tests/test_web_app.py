@@ -888,6 +888,42 @@ class WebAppTests(unittest.TestCase):
         self.assertFalse(job.worker.is_alive())
         self.assertEqual(job.result["tool_calls"], 0)
 
+    def test_report_composition_progress_and_cancellation_never_publish_drafts(self):
+        from langchain_core.messages import AIMessageChunk
+        from local_model import LocalAgentModel
+        self.project()
+        started, release, closed = threading.Event(), threading.Event(), threading.Event()
+        def composing():
+            try:
+                yield AIMessageChunk(content="", additional_kwargs={"reasoning_content": "PRIVATE-REPORT-DRAFT"})
+                started.set()
+                release.wait(5)
+                yield AIMessageChunk(content=json.dumps(dict(relative_path="report.md", content="Unapproved content",
+                    content_basis="user_supplied", source_observations=[])), response_metadata={"done_reason": "stop"})
+            finally:
+                closed.set()
+        chat = Mock(model="qwen3:4b")
+        chat.bind.return_value = chat
+        chat.stream.side_effect = [iter([AIMessageChunk(content=json.dumps(dict(objective="Create the supplied report",
+            action="propose_new_text_file", arguments={}, text="")), response_metadata={"done_reason": "stop"})]), composing()]
+        self.model = LocalAgentModel(chat)
+        self.addCleanup(release.set)
+        job = self.start("Create report.md using this supplied text: a complete report.")
+        self.assertTrue(started.wait(5))
+        snapshot = job.snapshot()
+        self.assertTrue(any(step["stage"] == "composing" for step in snapshot["activity"]))
+        self.assertNotIn("PRIVATE-REPORT-DRAFT", json.dumps(snapshot))
+        self.assertIsNone(snapshot["pending"])
+        job.cancel()
+        release.set()
+        result = self.finish(job)
+        self.assertTrue(closed.is_set())
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(result["result"]["tool_calls"], 0)
+        self.assertEqual(result["result"]["diagnostics"][-1]["outcome"], "cancelled")
+        self.assertFalse((self.root / "report.md").exists())
+        self.assertEqual((self.root / "notes.txt").read_text(encoding="utf-8"), "original\n")
+
     def test_file_change_requires_separate_exact_diff_approval(self):
         self.project()
         self.model.invoke.side_effect = [AIMessage(content="", tool_calls=[dict(name="propose_text_edit",

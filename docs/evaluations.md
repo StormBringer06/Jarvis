@@ -109,3 +109,9 @@ overruns remain visible. They were not patched with lexical workflow gates.
 
 The [file-argument follow-up](file-argument-results.md) records a scoped-path
 failure, schema-grounding correction and repeated successful controls.
+
+The [report-generation investigation](report-generation-results.md) records
+remaining timeouts and rejected faster configurations. For comparison only,
+`--profiles composition_direct` disables private composition reasoning as well as
+action reasoning; it is not the runtime default. All profiles keep the same task
+budgets and complete-document approval checks.

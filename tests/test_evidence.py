@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from capabilities import Budget, Effect, Policy, ToolRegistry
 from coordinator import run_task
@@ -64,6 +64,34 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn("observation", failed.artifact)
         with self.assertRaises(ValueError):
             self.registry.source_observations([failed.call_id])
+
+    def test_argument_source_ids_are_task_local_and_shared_tools_stay_unchanged(self):
+        from edit_tools import create_edit_tools
+        proposal = create_edit_tools(self.project_id)[1]
+        self.registry.register(proposal, Effect.COMPUTE)
+        failed = self.call(relative_path="missing.txt")
+        source = self.call(relative_path="notes.txt")
+        view = next(t for t in self.registry.available(self.policy) if t.name == proposal.name)
+        self.assertEqual(view.metadata["source_observation_ids"], [source.call_id])
+        self.assertEqual(view.metadata["source_references"][0]["id"], source.call_id)
+        self.assertNotIn(failed.call_id, view.metadata["source_observation_ids"])
+        self.assertNotIn("source_references", proposal.metadata)
+        other = ToolRegistry()
+        other.register(proposal, Effect.COMPUTE)
+        self.assertEqual(other.available(self.policy)[0].metadata["source_observation_ids"], [])
+
+        chat = Mock(model="qwen3:4b")
+        chat.bind.return_value = chat
+        chat.invoke.return_value = AIMessage(content='{"relative_path":"report.md","content":"Report",'
+            '"content_basis":"source_based","source_observations":["' + source.call_id + '"]}')
+        model = LocalAgentModel(chat).bind_tools([view])
+        model.generate_arguments([HumanMessage(content="Create a report")],
+            self.action(proposal.name, {}, "selected"))
+        fields = chat.bind.call_args.kwargs["format"]["properties"]
+        self.assertEqual(list(fields)[-1], "content")
+        array = next(option for option in fields["source_observations"]["anyOf"] if option.get("type") == "array")
+        self.assertEqual(array["items"]["enum"], [source.call_id])
+        self.assertNotIn("enum", proposal.args["source_observations"]["anyOf"][0]["items"])
 
     def test_visible_excerpt_does_not_claim_complete_source_coverage(self):
         receipt = self.call(relative_path="notes.txt")

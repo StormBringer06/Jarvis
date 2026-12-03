@@ -5,6 +5,10 @@ import re
 from records import ModelDiagnostic
 
 
+class ModelCancelled(RuntimeError):
+    """Host cancellation, without exposing a partially generated reply."""
+
+
 class GenerationFailure(ValueError):
     """A generation ended before its structured output could be used."""
     def __init__(self, response):
@@ -51,6 +55,8 @@ def model_step(budget, events, stage, operation, *, selected_tool=None, retry=Fa
         outcome = "completed"
         if error is not None:
             outcome = "invalid_output" if isinstance(error, ValueError) else "failed"
+            if isinstance(error, ModelCancelled):
+                outcome = "cancelled"
             if not counted:
                 outcome = "budget_exhausted"
         if reason == "length":
