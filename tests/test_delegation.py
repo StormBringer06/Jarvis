@@ -1003,6 +1003,72 @@ class DelegationTests(unittest.TestCase):
                 job.cancel()
                 job.worker.join(5)
 
+    def test_reasoning_worker_receives_active_project_without_reading_files(self):
+        initial = plan([goal("context", "answer", "", False, ())], [task("context", produces=["context"])])
+        def identify(stage, schema, instruction, request, references):
+            self.assertIn(json.dumps(str(self.folder)), instruction)
+            self.assertIn('"name": "Fixture"', instruction)
+            self.assertIn("not evidence of file existence or contents", instruction)
+            return dict(status="result", text="The active project is Fixture.", facts=[], source_observations=[])
+        result, model = self.run_model([initial, identify])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual(result.tool_calls, 0)
+
+    def test_goal_check_keeps_worksheet_selector_out_of_the_file_path(self):
+        from openpyxl import Workbook, load_workbook
+        self.goal_check_patch.stop()
+        destination = self.folder / "book.xlsx"
+        workbook = Workbook()
+        workbook.active.title = "Data"
+        workbook["Data"]["A1"] = "Original"
+        workbook["Data"]["B2"] = 4
+        workbook.create_sheet("Notes")["A1"] = "Preserve me"
+        workbook.save(destination)
+        workbook.close()
+        draft = goal("change", path="book.xlsx/Data!B2", sources=False, facts=())
+        corrected = {**draft, "path": "book.xlsx", "description": "Set Data!B2 to numeric 17 and number format 0.00"}
+        initial = plan([draft], [task("old", "tool", "propose_workbook_changes", produces=["change"])])
+        revised = dict(tasks=[task("write", "tool", "propose_workbook_changes", produces=["change"])], clarification="")
+        prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(relative_path="book.xlsx",
+            changes=dict(sheet_name="Data", start_cell="B2", values=[[17]], formats=[dict(cell_range="B2", number_format="0.00")])))
+        model = ScriptedModel([initial, revised, prepared], goal_reviews=[dict(decision="revise", goals=[corrected],
+            question="", note="The worksheet/cell selector is separate from the file path")])
+        result = run_task("Set Data!B2 in book.xlsx to 17 with format 0.00", model, project=self.project,
+            policy=self.policy, effort="delegate", session_id=self.session_id)
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([receipt.name for receipt in result.receipts], ["propose_workbook_changes"])
+        review = result.reviews[0]
+        written = perform_edit_action("approve", review.proposal_id, self.project_id, self.session_id, review.token)
+        self.assertEqual(written.status, "completed", written.text)
+        workbook = load_workbook(destination)
+        try:
+            self.assertEqual(workbook["Data"]["B2"].value, 17)
+            self.assertEqual(workbook["Data"]["B2"].number_format, "0.00")
+            self.assertEqual(workbook["Data"]["A1"].value, "Original")
+            self.assertEqual(workbook["Notes"]["A1"].value, "Preserve me")
+        finally:
+            workbook.close()
+
+    def test_selected_zero_argument_listing_executes_without_argument_generation(self):
+        (self.folder / "book.xlsx").write_bytes(b"Filename discovery does not parse workbooks")
+        initial = plan([goal("files", "evidence", "", True, ())],
+            [task("list", "tool", "list_spreadsheets", produces=["files"])])
+        result, model = self.run_model([initial])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (1, 1))
+        self.assertEqual([call[0] for call in model.calls], ["planning"])
+        self.assertIn("book.xlsx", result.text)
+
+    def test_zero_argument_listing_still_requires_read_permission(self):
+        gate = SimpleNamespace(cancelled=False, can_request=lambda *args: True,
+            authorise=Mock(return_value=False), progress=Mock())
+        initial = plan([goal("files", "evidence", "", True, ())],
+            [task("list", "tool", "list_spreadsheets", produces=["files"])])
+        result, model = self.run_model([initial], policy=Policy(workspace_read=False, permission_gate=gate))
+        self.assertEqual((result.model_calls, result.tool_calls), (1, 0))
+        self.assertEqual(result.receipts[0].status, "denied")
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+
 
 if __name__ == "__main__":
     unittest.main()

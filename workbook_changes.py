@@ -40,7 +40,7 @@ class WorksheetChanges(BaseModel):
     create_sheet: bool = False
     start_cell: str = "A1"
     values: list[list[CellValue]] | None = Field(default=None, max_length=50,
-        description="Rectangular rows: every row has the same number of columns. First row is headers, never add a separate title row. Numbers are JSON numbers, not quoted strings. Blank/formula positions use null.")
+        description="Rectangular values written at start_cell: every row has the same width. For ordinary cell/range updates include only the requested values, without an added header/title row. Headers are required only when as_table=true. Numbers are JSON numbers, not quoted strings. Blank/formula positions use null.")
     formulas: dict[str, str] = Field(default_factory=dict,
         description="Individual A1 address to =formula. Leave these positions null in values.")
     formats: list[CellFormat] = Field(default_factory=list, max_length=20)

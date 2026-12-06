@@ -151,3 +151,8 @@ New paired runs also fix `PYTHONHASHSEED` to the fixture seed in both child
 processes, controlling otherwise incidental set ordering in tool catalogues.
 Reports include the memory implementation hash and counts of internal worker
 tool calls; earlier reports without these fields retain their original method.
+
+The [workbook diagnosis](workbook-diagnosis.md) traces structured allocation,
+worker arguments and host rejections, with a controlled-worker comparison that
+separates planning faults from spreadsheet execution. It records both concrete
+contract corrections and remaining incorrect proposals and planning failures.

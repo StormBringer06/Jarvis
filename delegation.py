@@ -6,6 +6,7 @@ an interpretation of the request, never permission or a truth certificate.
 from copy import deepcopy
 from dataclasses import dataclass, field
 from hashlib import sha256
+from inspect import signature
 import json
 from pathlib import PurePosixPath, PureWindowsPath
 from uuid import uuid4
@@ -43,9 +44,11 @@ PROFILES = {
 }
 GOAL_SCHEMA = obj(dict(id={**IDENTIFIER, "description": "Root deliverable ID. Task goal_ids refer to this exact ID."}, description=string(),
     kind=dict(type="string", enum=["answer", "evidence", "proposal"]),
-    path={**string(240), "description": "For proposal goals: requested output relative path. For evidence goals: source relative path, or empty if not applicable. For answers: empty."},
-    requires_sources=dict(type="boolean"), minimum_sources=dict(type="integer", minimum=0, maximum=20),
-    freshness=dict(type="string", enum=["any", "current", "historical"]), required_facts=sequence(string(60))))
+    path={**string(240), "description": "Filesystem-relative file path only. For proposals: target file. For evidence: source file, or empty if not applicable. For answers: empty. Resource selectors such as sheet/cell/range/section belong in description and tool arguments, never appended to the file path."},
+    requires_sources=dict(type="boolean", description="Whether the deliverable's content depends on observed source facts, not tool-checked existence, permission or preservation preconditions."),
+    minimum_sources=dict(type="integer", minimum=0, maximum=20, description="Observations needed for the content; use 0 when no source content is required."),
+    freshness=dict(type="string", enum=["any", "current", "historical"]),
+    required_facts={**sequence(string(60)), "description": "Labels for exact user/tool-source content values to reproduce. Operational preconditions are not literal output facts."}))
 
 
 def task_schema(tools, goals=None):
@@ -71,6 +74,19 @@ def plan_schema(tools, goals=None):
 
 def needs_sources(goal):
     return goal["requires_sources"] or goal["minimum_sources"] > 0
+
+
+def takes_no_arguments(tool, parameters):
+    """Only a known no-input native callable can skip argument generation."""
+    if parameters.get("properties") or parameters.get("required") or (tool.metadata or {}).get("delegation_outcome") == "proposal":
+        return False
+    function = getattr(tool, "func", None)
+    if not callable(function):
+        return False
+    try:
+        return not signature(function).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def fingerprint(value):
@@ -220,6 +236,11 @@ class Delegation:
             "not through root goal IDs. Never invent intermediate goals. Never form cycles. "
             "Distinguish gathering evidence, extracting literal facts and composing when the task benefits. "
             "Inline supplied facts and generated content need no arbitrary source read. "
+            "Use the supplied active project metadata directly; do not allocate tasks to rediscover which project is selected. "
+            "Unknown filesystem state requires a registered observation tool, not a reasoning-only prerequisite. "
+            "A producing tool may run directly when its required inputs are supplied; do not invent mandatory preview checks. "
+            "Do not turn tool-checked existence, permissions or preservation conditions into required_facts "
+            "or source-content requirements. Preserve genuine user requests for evidence separately. "
             "A source filename is not its contents. Use recall for historical snapshots when requested. "
             "The host only prepares proposals: human approval is separate, and a proposal is not an applied write. "
             "A proposal goal names the requested relative output path. Source-based goals require sources. "
@@ -287,8 +308,14 @@ class Delegation:
             "A request to change an artefact needs a proposal goal, not merely an explanation of how to change it. "
             "Keep every independently requested outcome; remove invented requirements or outputs. "
             "Do not turn supplied text or creative content into an external-source requirement. "
+            "Required_facts are literal content to reproduce, not operational conditions to prove. "
+            "Target existence, access and preservation are checked by registered tools with their normal permissions; "
+            "do not invent a separate source-content requirement for those checks when the requested values are supplied. "
+            "Keep source requirements when the requested content really depends on observed data, or evidence is itself requested. "
             "Literal required_facts are exact values to preserve from supplied/observed evidence, not every general-knowledge claim. "
             "Freshness alone need not require a source. Use a relative scoped path for a known artefact. "
+            "Check that path is only the filesystem file path. Keep resource selectors such as worksheet names, "
+            "cell/range addresses and document sections in the description/tool arguments, not appended to path. "
             "Accept only a complete suitable set, returning goals=[] and question empty. "
             "Revise by returning the complete corrected goal set; it replaces the draft before goals freeze. "
             "Clarify only a genuine ambiguity that the request/conversation and available tools cannot resolve. "
@@ -582,6 +609,15 @@ class Delegation:
             "in those cases arguments is null and text states the missing work. "
             "A result is not permission, human approval, or independently verified truth.\n"
             + json.dumps(dict(deliverables=goals, source_observations=sources, prior_feedback=node["issue"])))
+        project = self.context.project
+        instruction += ("\nHost working context (registration metadata, not evidence of file existence or contents):\n"
+            + json.dumps(dict(active_project={key: project.get(key) for key in ("id", "name", "root_path")}
+                if project else None, assigned_tools=[dict(name=selected.name,
+                    file_scope=(selected.metadata or {}).get("file_scope")) for selected in self.available(
+                        set(node["tools"]) | ({node["tool"]} if node["tool"] else set()))]), default=str)
+            + "\nUse this supplied project identity directly. Do not ask the user to repeat a bound root path. "
+            "A reasoning worker can interpret supplied information but cannot establish unknown filesystem state "
+            "without an actual observation tool. Keep metadata and observed evidence distinct.")
         instruction += "\nRead-only requirements for this branch; intermediate tasks supply its downstream workers:\n" + json.dumps(
             [{key: goal[key] for key in ("id", "description", "kind", "required_facts")} for goal in requirements])
         instruction += ("\nFor each new literal fact choose an evidence_id and copy its value exactly. "
@@ -652,9 +688,12 @@ class Delegation:
                 "For facts actually inline in the original request use evidence_id=user. "
                 "Use the exact required_facts labels from deliverables. Put analysis or prose in text, not invented fact records.")
             stage = "worker_reasoning"
-        result = self.call(stage, schema, instruction,
-            f"Original request: {self.task}\nSubtask: {node['objective']}", self.references(inputs),
-            selected_tool=node["tool"] or None, output_tokens=4096 if tool else 2048)
+        if tool and takes_no_arguments(tool, parameters):
+            result = dict(status="result", text="", facts=[], source_observations=[], arguments={})
+        else:
+            result = self.call(stage, schema, instruction,
+                f"Original request: {self.task}\nSubtask: {node['objective']}", self.references(inputs),
+                selected_tool=node["tool"] or None, output_tokens=4096 if tool else 2048)
         if result["status"] == "delegate":
             return self.expand(node, inputs, allowed)
         if result["status"] == "blocked":

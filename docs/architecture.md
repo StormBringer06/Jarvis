@@ -387,3 +387,11 @@ different hypothesis: explicit deliverable contracts, dependency-scoped evidence
 and narrow specialist calls can help the same local model complete complex
 work. It retains the existing adapter and permission registry. See the
 [delegation results](delegation-results.md) for measured outcomes and limits.
+
+Delegated workers receive the bound project identity and their scoped tool
+registrations as host metadata, separate from observed file evidence. Goals keep
+filesystem paths separate from worksheet/cell selectors. A selected native tool
+whose schema and callable both take no arguments can execute without a separate
+argument-generation call, through the same permission and budget checks.
+The [workbook diagnosis](workbook-diagnosis.md) documents these corrections and
+shows why schema-valid proposals still require review for semantic correctness.
