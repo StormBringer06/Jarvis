@@ -28,6 +28,7 @@ flowchart TD
     Checks -->|Tool request| Registry[Existing permission-controlled registry]
     Registry <-->|Approval requests| Human[Human permission pop-ups]
     Registry --> Receipts[Actual operation receipts]
+    Receipts -->|Answer goals: finish from the actual result| Worker
     Receipts --> State
     Checks -->|Quoted facts or unverified answer| State
     State -->|Unfinished goals| Recovery[Root recovery with fixed goals]
@@ -127,11 +128,30 @@ the root's existing authority while retaining the goals and successful evidence.
 Neither path restores a denied grant or resets usage.
 
 Recovery distinguishes structural allocation errors from correctable worker
-arguments. Tool workers cannot fulfil answer goals, readers cannot fulfil
-proposal goals, and reasoning cannot fulfil evidence/proposal goals. These
+arguments. Readers cannot fulfil proposal goals, and reasoning cannot fulfil
+evidence/proposal goals. A tool-backed answer worker may execute its selected
+registered tool and then generate an answer from the actual result, without
+requiring the planner to create separate reading and answering nodes. These
 checks use registered tool metadata and typed goal contracts before generation
 or dispatch; they do not match user wording. Structural errors require
 replacement, clarification or stopping, rather than another argument retry.
+
+For an answer goal, input gathering is not blocked by requirements that can only
+be checked after the tool returns. A successful call alone does not fulfil the
+goal: the continuation must return a non-empty answer, declare the observation
+from its own read when one exists, and satisfy the required literal-fact and
+freshness checks. Non-observational tools such as computation retain their actual
+execution receipts without inventing a file observation. Literal checks and
+source declarations do not prove that every sentence follows from the evidence.
+
+The returned result is retained inside the worker while its answer is pending.
+Retrying answer generation reuses that snapshot rather than repeating the
+successful operation. Recovery receives the same actual result and can still
+replace or decompose work within the permitted tool scope. Further calls and
+generation share the existing budgets; denied/failed operations and cancellation
+cannot become completed answers. This task-local cache is not crash recovery or
+a permission grant. Proposals still require their own proposal goal and separate
+host review/approval; a pending proposal cannot stand in for an applied write.
 
 Workers receive only their branch's root requirements, including the requirements
 of downstream consumers and the containing delegated task. Fact labels from

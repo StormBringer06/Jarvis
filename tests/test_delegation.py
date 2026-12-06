@@ -469,16 +469,24 @@ class DelegationTests(unittest.TestCase):
         explicit.enter_delegation()
         self.assertEqual(explicit.max_models, 9)
 
-    def test_bad_answer_allocation_is_replaced_without_retry_or_read(self):
-        answer = goal("answer", "answer", "", False, ())
-        initial = plan([answer], [task("wrong", "tool", "read_project_file", produces=["answer"])])
-        def replace(stage, schema, *args):
-            self.assertNotIn("retry", schema["properties"]["action"]["enum"])
-            return dict(action="replace", tasks=[task("answer", produces=["answer"])], text="")
-        result, model = self.run_model([initial, replace,
-            dict(status="result", text="A direct unverified answer", facts=[], source_observations=[])])
+    def answer_plan(self):
+        return plan([goal("answer", "answer", "", True, ("reference",))],
+            [task("read_and_answer", "tool", "read_project_file", produces=["answer"], specialist="research")])
+
+    def reference_answer(self, stage, schema, instruction, request, references):
+        source = source_id(references)
+        evidence = next(record["evidence_id"] for record in references if record["role"] == "tool")
+        return dict(status="result", text="The reference code is REF-735.",
+            source_observations=[source], facts=[dict(label="reference", value="REF-735", evidence_id=evidence)])
+
+    def test_answer_worker_reads_and_answers_without_separate_planned_nodes(self):
+        result, model = self.run_model([self.answer_plan(), read_result, self.reference_answer])
         self.assertEqual(result.status, "answered", result.text)
-        self.assertEqual((result.model_calls, result.tool_calls), (3, 0))
+        self.assertEqual((result.model_calls, result.tool_calls), (3, 1))
+        self.assertEqual(len(result.plan["nodes"]), 1)
+        self.assertIn("REF-735", result.text)
+        self.assertEqual(result.plan["goals"][0]["status"], "satisfied_unverified")
+        self.assertEqual(result.plan["nodes"][0]["declared_sources"], [result.receipts[0].call_id])
 
     def test_read_cannot_be_used_as_a_proposal_and_is_not_dispatched(self):
         initial = plan([goal(sources=False, facts=())], [task("wrong", "tool", "read_project_file",
@@ -525,16 +533,119 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual(result.tool_calls, 0)
 
     def test_renaming_the_same_failed_allocation_cannot_reset_recovery(self):
-        answer = goal("answer", "answer", "", False, ())
+        proposal = goal(sources=False, facts=())
         def wrong(identifier):
-            return task(identifier, "tool", "read_project_file", produces=["answer"])
+            return task(identifier, "tool", "read_project_file", produces=["report"])
         stop = dict(action="stop", tasks=[], text="Needs another worker")
-        result, model = self.run_model([plan([answer], [wrong("first")]), stop,
+        result, model = self.run_model([plan([proposal], [wrong("first")]), stop,
             dict(tasks=[wrong("renamed")], clarification=""), stop,
             dict(tasks=[wrong("again")], clarification="")])
         self.assertEqual(result.model_calls, 5)
         self.assertIn("same task allocation", result.text)
         self.assertEqual(result.tool_calls, 0)
+
+    def test_successful_read_alone_does_not_complete_the_answer_goal(self):
+        result, model = self.run_model([self.answer_plan(), read_result], budget=Budget(max_models=2))
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.tool_calls, 1)
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+        self.assertNotIn("REF-735", result.text)
+
+    def test_answer_retry_reuses_the_actual_read_instead_of_reading_again(self):
+        def missing_source(*args):
+            reply = self.reference_answer(*args)
+            reply["source_observations"] = []
+            (self.folder / "notes.txt").write_text("Reference code: CHANGED-AFTER-READ", encoding="utf-8")
+            return reply
+        result, model = self.run_model([self.answer_plan(), read_result, missing_source,
+            dict(action="retry", tasks=[], text="Declare the actual observation"), self.reference_answer],
+            budget=Budget(max_models=5))
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (5, 1))
+        self.assertEqual(len(result.receipts), 1)
+
+    def test_cancelling_during_answering_keeps_the_read_but_discards_the_answer(self):
+        gate = SimpleNamespace(cancelled=False, progress=Mock(), can_request=lambda *args: False)
+        def cancel(*args):
+            reply = self.reference_answer(*args)
+            gate.cancelled = True
+            return reply
+        result, model = self.run_model([self.answer_plan(), read_result, cancel], policy=Policy(
+            workspace_read=False, project_read_roots=self.policy.project_read_roots, permission_gate=gate))
+        self.assertEqual(result.plan["status"], "cancelled")
+        self.assertEqual(result.tool_calls, 1)
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+        self.assertNotIn("REF-735", result.text)
+
+    def test_answer_worker_cannot_publish_an_invented_literal_value(self):
+        def fabricated(*args):
+            reply = self.reference_answer(*args)
+            reply["facts"][0]["value"] = "REF-INVENTED"
+            reply["text"] = "REF-INVENTED"
+            return reply
+        result, model = self.run_model([self.answer_plan(), read_result, fabricated,
+            dict(action="stop", tasks=[], text="Unsupported value")], budget=Budget(max_models=4))
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+        self.assertNotIn("REF-INVENTED", result.text)
+
+    def test_denied_answer_worker_read_stops_before_answer_generation(self):
+        gate = Mock()
+        gate.cancelled = False
+        gate.can_request.return_value = True
+        gate.authorise.return_value = False
+        result, model = self.run_model([self.answer_plan(), read_result],
+            policy=Policy(workspace_read=False, permission_gate=gate))
+        self.assertEqual(result.receipts[0].status, "denied")
+        self.assertNotIn("worker_reasoning", [call[0] for call in model.calls])
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+
+    def test_proposal_cannot_fulfil_an_answer_without_a_proposal_goal(self):
+        initial = plan([goal("answer", "answer", "", False, ())],
+            [task("write", "tool", "propose_new_text_file", produces=["answer"])])
+        result, model = self.run_model([initial, dict(action="stop", tasks=[], text="Needs a proposal goal")],
+            budget=Budget(max_models=2))
+        self.assertEqual(result.tool_calls, 0)
+        self.assertFalse(result.reviews)
+
+    def test_answer_worker_can_use_computation_without_a_file_observation(self):
+        initial = plan([goal("answer", "answer", "", False, ())],
+            [task("calculate", "tool", "calculator", produces=["answer"], specialist="analyse")])
+        calculated = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(expression="2+2"))
+        def answer(stage, schema, instruction, request, references):
+            self.assertIn("4", next(record["content"] for record in references if record["role"] == "tool"))
+            return dict(status="result", text="The result is 4.", facts=[], source_observations=[])
+        result, model = self.run_model([initial, calculated, answer])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual(result.tool_calls, 1)
+
+    def test_tool_backed_answer_runs_with_the_real_goal_check(self):
+        self.goal_check_patch.stop()
+        model = ScriptedModel([self.answer_plan(), read_result, self.reference_answer])
+        result = run_task("Read notes.txt and tell me its reference code", model,
+            project=self.project, policy=self.policy, effort="delegate", session_id=self.session_id)
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (4, 1))
+        self.assertEqual([call[0] for call in model.calls], ["planning", "goal_check", "worker_arguments", "worker_reasoning"])
+
+    def test_failed_tool_result_never_becomes_a_completed_answer(self):
+        missing = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(relative_path="missing.txt"))
+        result, model = self.run_model([self.answer_plan(), missing,
+            dict(action="stop", tasks=[], text="Read did not succeed")], budget=Budget(max_models=3))
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.receipts[0].status, "failed")
+        self.assertNotIn("worker_reasoning", [call[0] for call in model.calls])
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+
+    def test_evidence_goal_path_still_rejects_a_different_source_before_dispatch(self):
+        initial = plan([goal("evidence", "evidence", "notes.txt", True, ())],
+            [task("read", "tool", "read_project_file", produces=["evidence"])])
+        wrong = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(relative_path="other.txt"))
+        (self.folder / "other.txt").write_text("Different source", encoding="utf-8")
+        result, model = self.run_model([initial, wrong, dict(action="stop", tasks=[], text="Wrong source path")],
+            budget=Budget(max_models=3))
+        self.assertEqual(result.tool_calls, 0)
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
 
     def test_root_failure_preserves_completed_answers_and_explains_the_gap(self):
         first = goal("first", "answer", "", False, ())

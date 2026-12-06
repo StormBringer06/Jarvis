@@ -118,6 +118,23 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(self.finish(job)["result"]["plan"]["status"], "finished_unverified")
         self.assertIn("REF-735", (self.root / "report.md").read_text())
 
+    def test_delegated_answer_worker_waits_for_read_permission_then_answers(self):
+        from test_delegation import ScriptedModel, plan, goal, task, read_result, source_id
+        initial = plan([goal("answer", "answer", "", True, ())],
+            [task("read_and_answer", "tool", "read_project_file", produces=["answer"])])
+        def answer(stage, schema, instruction, request, references):
+            return dict(status="result", text="The file says original.", facts=[], source_observations=[source_id(references)])
+        self.app.model_factory = lambda: ScriptedModel([initial, read_result, answer])
+        self.project()
+        job = self.start("Read notes.txt and tell me its contents", {"effort": "delegate"})
+        pending = self.pending(job, "project_read")
+        self.assertEqual(job.snapshot()["plan"]["goals"][0]["status"], "pending")
+        job.decide(pending["id"], True)
+        result = self.finish(job)["result"]
+        self.assertEqual(result["status"], "answered", result["text"])
+        self.assertIn("original", result["text"])
+        self.assertEqual((result["model_calls"], result["tool_calls"]), (4, 1))
+
     def script_table(self):
         self.model.invoke.side_effect = [
             AIMessage(content="", tool_calls=[dict(name="list_spreadsheets", args={}, id="discover")]),

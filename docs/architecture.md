@@ -42,6 +42,11 @@ requested outcomes. It can accept, correct the complete goal set and replan,
 or clarify genuine ambiguity. It cannot execute tools or approve changes, and
 its judgement remains fallible. The extra calls share the existing budget;
 Instant and other direct requests do not incur this step.
+Answer-producing workers may use a registered tool and finish from its actual
+result inside the same logical task. The host checks completion after gathering
+the inputs, rather than requiring separate planner-created read/answer nodes.
+Successful tool results survive answer retries; execution alone cannot satisfy
+an answer goal. Scope, budgets, evidence checks and write approval still apply.
 
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.

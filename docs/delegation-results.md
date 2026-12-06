@@ -242,6 +242,51 @@ tests establish enforcement and flow, not the correctness of model judgement.
 The full offline suite passed 406 tests, including eight new outcome-checking
 tests. Git whitespace checks also passed.
 
+## Tool-backed answer workers
+
+The file-inspection diagnosis exposed an orchestration restriction: an answer
+goal assigned directly to `read_project_file` was rejected before the tool call.
+Recovery could keep making the same allocation. The outcome was appropriate, so
+checking the goal alone did not fix its execution. Answer workers now gather
+inputs with their selected tool and complete the answer from its actual result
+inside the same logical task. Execution alone still cannot fulfil an answer goal.
+
+`answer-worker-comparison.json` compared this change with commit `37d0bd4`, using
+explicit planning, twelve total model calls, twenty tool calls, the same local
+model/digest and seed, and a 120-second deadline. One previous/current pair ran
+serially per case, previous first; source hashes were recorded. These are small,
+reused development fixtures, with ordering and generation variability, not a
+general accuracy estimate.
+
+| Case | Previous outcome / calls / seconds | Tool-backed answer / calls / seconds |
+| --- | --- | --- |
+| File inspection | Failed / 8 / 36.391 | Passed / 6 / 21.703 |
+| Spreadsheet edit | Failed / 12 / 78.125 | Failed / 12 / 52.297 |
+| Source-based report | Failed / 7 / 47.844 | Failed / 10 / 82.735 |
+| Supplied-text report | Passed / 3 / 17.484 | Passed / 3 / 19.891 |
+
+The revised runtime passed 2/4 against 1/4. Neither version timed out; medians
+were 37.000 and 42.117 seconds respectively. The file oracle checked the actual
+unpredictable reference from a successful read and the completed response.
+The other planning failures remain unresolved. The supplied-text report still
+used only its proposal tool; the change does not force a read.
+
+A final audit retained explicit path validation for evidence goals while deferring
+answer requirements until after input gathering, with a regression for a wrong
+source path. `answer-worker-confirmation.json` checked the retained runtime:
+file inspection passed again in 15.469 seconds, with four model calls, one tool
+call and one planned node. No separate read/answer nodes were needed. Its source
+hashes distinguish this confirmation from the development comparison.
+
+Offline tests cover missing/invented evidence, a successful read without a final
+answer, retrying against the same snapshot after the source file changes,
+permission denial, failed tools, cancellation, computation without a fabricated
+file observation, unchanged proposal safeguards and source-path validation.
+The real goal-check flow and the UI's read-permission pop-up are also exercised.
+Literal checks and valid source declarations remain weaker than semantic truth.
+The final full offline suite passed 417 tests, including eleven additional
+regressions. Git whitespace checks also passed.
+
 ## Interpretation and limits
 
 The task tree gives the model narrower jobs and gives the host explicit state,

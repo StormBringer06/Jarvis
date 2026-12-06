@@ -113,6 +113,7 @@ class Delegation:
         self.clarification = ""
         self.stopped = False
         self.failures = {}
+        self.pending_answers = {}
         self.state = dict(version=1, status="planning", goals=self.goals, nodes=self.nodes,
                           project_id=context.project.get("id") if context.project else None,
                           note="Plan interpretation and model outputs remain unverified. Approval is separate.")
@@ -416,8 +417,6 @@ class Delegation:
         tool = next((tool for tool in self.available(allowed) if tool.name == node["tool"]), None)
         if tool is None:
             raise ContractError("Selected tool is no longer available within this scope", "missing_tool")
-        if any(goal["kind"] == "answer" for goal in goals):
-            raise ContractError("An answer needs a reasoning worker. Gather inputs in a separate tool task, then depend on it.", "incompatible_goal_kind")
         proposal_tool = (tool.metadata or {}).get("delegation_outcome") == "proposal"
         if any(goal["kind"] == "proposal" for goal in goals) and not proposal_tool:
             raise ContractError("A proposal goal needs a proposal tool. Gathering inputs is a separate prerequisite.", "incompatible_goal_kind")
@@ -427,11 +426,25 @@ class Delegation:
             raise ContractError("A proposal worker must identify its actual proposal deliverable", "incompatible_goal_kind")
         return tool
 
-    def work(self, node, inputs, allowed):
+    def finish_answer(self, node):
+        answer, inputs, allowed = self.pending_answers[node["key"]]
+        answer["issue"] = node["issue"]
+        node["phase"] = "answering"
+        self.publish()
+        output = self.work(answer, inputs, allowed, answering=True)
+        for key in ("fact_links", "declared_sources", "expansions"):
+            if key in answer:
+                node[key] = answer[key]
+        return output
+
+    def work(self, node, inputs, allowed, *, answering=False):
+        if not answering and node["key"] in self.pending_answers:
+            return self.finish_answer(node)
         goals = self.required(node)
         tool = self.worker_tool(node, allowed, goals)
         requirements = self.requirements(node)
-        consuming_goals = [goal for goal in goals if goal["kind"] != "evidence"]
+        consuming_goals = [goal for goal in goals if goal["kind"] != "evidence"
+                           and not (tool and goal["kind"] == "answer")]
         sources = self.sources(inputs)
         instruction = (PROFILES[node["specialist"]] +
             "\nPerform only this bounded subtask. Keep original evidence distinct from model interpretations. "
@@ -450,6 +463,8 @@ class Delegation:
         if not sources:
             source_schema["maxItems"] = 0
         required_source_count = max((max(1, goal["minimum_sources"]) for goal in consuming_goals if needs_sources(goal)), default=0)
+        if answering and node["answer_receipt_id"] in sources:
+            required_source_count = max(1, required_source_count)
         if required_source_count and len(sources) < required_source_count:
             raise ContractError("Required source observations have not yet been gathered", "missing_sources")
         if required_source_count:
@@ -462,6 +477,10 @@ class Delegation:
         common["facts"] = sequence(fact_schema)
         if not labels:
             common["facts"]["maxItems"] = 0
+        if tool and goals and all(goal["kind"] == "answer" for goal in goals):
+            common["facts"]["maxItems"] = 0
+            instruction += ("\nThis call only constructs the tool request. Return facts=[] and no answer yet. "
+                "The host will return its actual result to this worker for answering; answer requirements apply then.")
         if tool:
             definition = deepcopy(convert_to_openai_tool(tool)["function"])
             parameters = definition["parameters"]
@@ -510,6 +529,8 @@ class Delegation:
         node["fact_links"] = self.validate_facts(facts, inputs)
         supported = inputs.plus(Bundle(facts=facts))
         self.validate_sources(consuming_goals if tool else goals, result["source_observations"], inputs)
+        if answering and node["answer_receipt_id"] in self.sources(inputs) and node["answer_receipt_id"] not in result["source_observations"]:
+            raise ContractError("The answer must declare the observation returned by its own tool call", "missing_answer_evidence")
         mapping = self.fact_map(supported)
         required_labels = {label for goal in consuming_goals for label in goal["required_facts"]}
         fact_sources = {mapping[label]["observation_id"] for label in required_labels if label in mapping
@@ -527,7 +548,7 @@ class Delegation:
                     raise ContractError("Source-based content cannot be relabelled as supplied or generated")
                 if fact_sources and arguments.get("content_basis") not in {"source_based", "mixed"}:
                     raise ContractError("Observed literal facts require an honest source-based or mixed content basis")
-            for goal in goals:
+            for goal in (goal for goal in goals if goal["kind"] != "answer"):
                 if goal["path"] and "relative_path" in tool.args and arguments.get("relative_path") != goal["path"]:
                     raise ContractError("Output path does not match the deliverable", "path_mismatch")
             self.validate_values(consuming_goals, supported, arguments.get("content", json.dumps(arguments, ensure_ascii=False)))
@@ -547,8 +568,6 @@ class Delegation:
                     raise ContractError("A successful read is not a proposal")
                 if goal["kind"] == "evidence" and (not receipt.artifact.get("ok") or receipt.artifact.get("kind") == "edit_proposal"):
                     raise ContractError("This deliverable needs actual execution evidence, not model prose or an unapplied proposal")
-                if goal["kind"] == "answer":
-                    raise ContractError("An answer deliverable needs a reasoning worker's response")
             node["declared_sources"] = list(result["source_observations"])
             if any(goal["kind"] == "evidence" for goal in goals):
                 evidence_ids = list(dict.fromkeys([*result["source_observations"],
@@ -561,6 +580,16 @@ class Delegation:
                 from coordinator import activate_created_project
                 activate_created_project(self.context, receipt.artifact["project"])
                 self.scope_transition = output
+            answers = [goal["id"] for goal in goals if goal["kind"] == "answer"]
+            if answers:
+                scoped = set(node["tools"]) | {node["tool"]}
+                answer = {**deepcopy(node), "kind": "reason", "tool": "", "specialist": "analyse",
+                    "goal_ids": answers, "tools": sorted(scoped), "answer_receipt_id": receipt.call_id,
+                    "objective": node["objective"] + "\nComplete the requested answer using the actual tool result. "
+                        "Return required literal facts from that evidence and declare its observation ID. "
+                        "A successful operation alone is not a completed answer. Delegate within scope if more work is needed."}
+                self.pending_answers[node["key"]] = (answer, output, scoped)
+                return self.finish_answer(node)
             return output
         output = supported.plus(Bundle(texts=[result["text"]] if result["text"].strip() else []))
         self.validate_values(goals, output, result["text"])
@@ -661,13 +690,15 @@ class Delegation:
                             node["issue_code"] = exc.code
                             node["repairs"] = node.get("repairs", 0) + 1
                             self.record_failure(node, exc)
-                            output = self.repair(node, inputs, allowed)
+                            repair_inputs = self.pending_answers[node["key"]][1] if node["key"] in self.pending_answers else inputs
+                            output = self.repair(node, repair_inputs, allowed)
                             if output is not None:
                                 break
                     node["source_ids"] = self.sources(output)
                     node["status"] = "review_ready" if any(receipt.artifact.get("kind") == "edit_proposal"
                         for receipt in self.receipts(output) if receipt.call_id not in inputs.receipts) else "done"
                     self.outputs[node["key"]] = output
+                    self.pending_answers.pop(node["key"], None)
                     combined = combined.plus(output)
                     for goal in self.required(node):
                         # Only successful descendants may satisfy a parent; their
