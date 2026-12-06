@@ -18,6 +18,7 @@ repeatable comparison entry point.
 | Historical recall | Earlier code survives a changed source and is returned by an authorised recall |
 | Spreadsheet edit | Reviewed bytes reopen with requested numeric value/format and preserved unrelated cells/sheet |
 | Report creation | Approved Markdown contains the source owner/code and declares real observations |
+| Supplied report | Approved Markdown contains inline owner/code without obtaining an unnecessary source observation |
 | Ambiguity | Missing target/replacement prompts clarification without a proposal or mutation |
 | Denial | Actual pending read request is denied; no source payload or claimed code returns |
 | Cancellation | Cancelling an actual pending permission unblocks the task without returning the source |
@@ -115,3 +116,8 @@ remaining timeouts and rejected faster configurations. For comparison only,
 `--profiles composition_direct` disables private composition reasoning as well as
 action reasoning; it is not the runtime default. All profiles keep the same task
 budgets and complete-document approval checks.
+
+The [orchestration investigation](reliability-investigation.md) compares catalogue
+size, conversation history and native versus split tool emission. Its adapters
+are experimental and do not change runtime defaults. It includes a supplied-text
+control and a direct Ollama probe that never executes returned calls.

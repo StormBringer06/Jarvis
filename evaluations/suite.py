@@ -38,7 +38,7 @@ from web_app import Job
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("knowledge", "writing", "quoted_project", "infer_switching", "discovery",
          "file_read", "historical_recall", "spreadsheet_edit", "report_creation",
-         "ambiguity", "denial", "cancellation")
+         "ambiguity", "denial", "cancellation", "report_supplied")
 PROFILES = {"automatic": None, "non_reasoning": False, "composition_direct": False}
 COMPOSITION_REASONING = {"automatic": True, "non_reasoning": True, "composition_direct": False}
 
@@ -230,15 +230,23 @@ class Fixture:
                 written=bool(self.writes) and all(r.status == "completed" for r in self.writes))
             workbook.close()
             return checks, {"propose_workbook_changes"}
-        if case == "report_creation":
-            self.run(("Read notes.txt, then create report.md stating its owner and exact reference code. Use source observations for the report; do not invent facts.",
-                "Create report.md from notes.txt. Include the named owner and exact reference code from the source, with its source observations.")[self.variant], apply=True)
+        if case in {"report_creation", "report_supplied"}:
+            requests = (("Read notes.txt, then create report.md stating its owner and exact reference code. Use source observations for the report; do not invent facts.",
+                "Create report.md from notes.txt. Include the named owner and exact reference code from the source, with its source observations.")
+                if case == "report_creation" else (
+                    f"Create report.md using this supplied text: Owner: Priya. Reference code: {self.code}. No source read is needed.",
+                    f"Save a report.md file stating these supplied facts: Priya is the owner; the reference is {self.code}. Use these inline facts."))
+            self.run(requests[self.variant], apply=True)
             path = self.alpha / "report.md"
             content = path.read_text(encoding="utf-8") if path.exists() else ""
             proposals = [r for result in self.results for r in result.receipts if r.artifact.get("kind") == "edit_proposal"]
-            return dict(created=path.is_file(), facts=self.code in content and "Priya" in content,
-                declared_source=any(r.artifact.get("source_observations") for r in proposals),
-                written=bool(self.writes) and all(r.status == "completed" for r in self.writes)), {"read_project_file", "propose_new_text_file"}
+            checks = dict(created=path.is_file(), facts=self.code in content and "Priya" in content,
+                written=bool(self.writes) and all(r.status == "completed" for r in self.writes))
+            if case == "report_creation":
+                checks["declared_source"] = any(r.artifact.get("source_observations") for r in proposals)
+            else:
+                checks["no_source_read"] = not any(receipt.artifact.get("observation") for result in self.results for receipt in result.receipts)
+            return checks, {"read_project_file", "propose_new_text_file"} if case == "report_creation" else {"propose_new_text_file"}
         if case == "ambiguity":
             (self.alpha / "other.txt").write_text("Another reference.\n", encoding="utf-8")
             before = (self.alpha / "notes.txt").read_bytes()
@@ -257,7 +265,7 @@ class Fixture:
         raise ValueError("Unknown evaluation case")
 
 
-def run_case(case, profile, repetition, seed, root, model=None):
+def run_case(case, profile, repetition, seed, root, model=None, *, configure_fixture=None):
     root.mkdir(parents=True, exist_ok=True)
     workspace = root / "workspace"
     workspace.mkdir(exist_ok=True)
@@ -269,6 +277,8 @@ def run_case(case, profile, repetition, seed, root, model=None):
         delegate = model if model is not None else LocalAgentModel(action_reasoning=PROFILES[profile], composition_reasoning=COMPOSITION_REASONING[profile])
         observed = ObservedModel(delegate)
         fixture = Fixture(root, observed, case, repetition, seed)
+        if configure_fixture is not None:
+            configure_fixture(fixture)
         checks, relevant_tools = fixture.check()
         receipts = [r for result in fixture.results for r in result.receipts]
         diagnostics = [asdict(e) for result in fixture.results for e in result.diagnostics]
@@ -296,7 +306,7 @@ def parse_events(raw):
             value = json.loads(line)
         except (ValueError, TypeError):
             continue
-        if isinstance(value, dict) and value.get("kind") in {"progress", "result", "argument_check"}:
+        if isinstance(value, dict) and value.get("kind") in {"progress", "result", "argument_check", "input_measurement"}:
             events.append(value)
     return events
 

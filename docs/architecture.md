@@ -343,3 +343,8 @@ general tool-argument change, not a rule selecting workflows from user phrases.
 
 See the [file-argument evaluation](file-argument-results.md) for the reproduced
 failure, intermediate attempt and final repeated checks.
+
+The [orchestration investigation](reliability-investigation.md) compares reduced
+catalogues, shortened ledgers and native tool calls without changing production
+defaults. Those experiments did not establish a reliable replacement for the
+current adapter or justify a new routing architecture.
