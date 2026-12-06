@@ -121,6 +121,43 @@ approval and written bytes, nested delegation, recovery, scope and cancellation.
 JavaScript syntax and Git whitespace checks also passed. Offline tests use
 scripted decisions and establish host behaviour, not live model competence.
 
+## Response-mode follow-up
+
+The browser now offers Auto, Instant and Delegate. The coordinator's instruction
+more strongly favours delegation before coordinated work, and the interactive
+delegated ceiling increased from 24 to 32 calls. Instant stays on the direct
+path with six calls. Manual Delegate bypasses action selection; context selection
+and permissions remain separate.
+
+`response-modes.json` exercised the actual `effort` option used by the browser,
+with one repetition per case/profile and the same installed model, fixture seed
+and 120-second deadline. Its source hashes identify the follow-up implementation.
+
+| Case | Mode | Outcome | Model calls | Seconds |
+| --- | --- | --- | ---: | ---: |
+| Simple knowledge question | Auto | Passed | 1 | 15.828 |
+| Simple knowledge question | Delegate | Failed | 32 | 95.109 |
+| Two-source report | Auto | Timed out in direct composition | Unknown | 120.047 |
+| Two-source report | Delegate | Passed | 6 | 46.032 |
+
+The successful report used five planned nodes and three tools: two actual source
+reads and a proposal. The fixture checked the approved file's exact owner/code
+values and separate source observations. Its six calls did not need the larger
+ceiling, so the success cannot be attributed to the budget increase.
+
+Forced planning on the simple question produced an unsuitable tool allocation
+for an answer goal and exhausted its allowance without a tool dispatch. Auto
+therefore remains the default. The stronger instruction still did not reliably
+select delegation for the complex case; the manual control solves the selection
+problem when explicitly chosen, not the model's broader planning weaknesses.
+These four trials are smoke tests on reused fixtures, not an accuracy estimate.
+
+Offline tests cover manual selection bypass, host enforcement of Instant even
+with a non-compliant adapter, isolation from shared model settings, option
+validation, retained budget counters and the real read/write approval pop-ups.
+The follow-up full suite passed 388 tests; JavaScript syntax and Git whitespace
+checks also passed.
+
 ## Interpretation and limits
 
 The task tree gives the model narrower jobs and gives the host explicit state,
@@ -134,7 +171,8 @@ that a value appeared in evidence, not that its assigned label is correct or
 that the surrounding conclusion follows. Review workers use the same fallible
 model. Passing these fixtures cannot certify broader accuracy.
 
-The default interactive complex-task ceiling is 24 model calls; measured
+The default interactive complex-task ceiling is now 32 model calls (24 at the
+time of the original cohorts); measured
 twelve-call outcomes do not establish the success rate or latency at that
 larger ceiling. Simple requests retain their direct route and six-call ceiling.
 All descendants share usage and the existing permission registry. No model

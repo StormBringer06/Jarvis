@@ -39,7 +39,8 @@
       <form id="composer">
         <label for="message" class="sr-only">Message Jarvis</label>
         <textarea id="message" rows="3" maxlength="6000" placeholder="Ask Jarvis anything, or describe what you’d like to do…" required></textarea>
-        <div class="composer-bottom"><span class="keyboard-hint">Ctrl + Enter to send</span><button id="send" type="submit">Send message</button></div>
+        <div class="composer-bottom"><div class="effort-control"><label for="effort">Response mode</label><select id="effort" aria-describedby="effort-description"><option value="auto" selected>Auto</option><option value="instant">Instant</option><option value="delegate">Delegate</option></select></div><span class="keyboard-hint">Ctrl + Enter to send</span><button id="send" type="submit">Send message</button></div>
+        <p id="effort-description" class="effort-description">Auto lets Jarvis choose when to use a task plan.</p>
       </form>
       <p class="footnote">Approvals last for this task only. Jarvis can make mistakes; check important results.</p>
     </div>

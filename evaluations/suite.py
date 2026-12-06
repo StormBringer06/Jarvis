@@ -68,6 +68,10 @@ class ObservedModel:
     def select_context(self, *args, **kwargs):
         return self.delegate.select_context(*args, **kwargs)
 
+    def with_delegation(self, enabled):
+        return ObservedModel(self.delegate.with_delegation(enabled), self.trace,
+            transport_errors=self.transport_errors)
+
     def structured_task(self, *args, **kwargs):
         try:
             return self.delegate.structured_task(*args, **kwargs)

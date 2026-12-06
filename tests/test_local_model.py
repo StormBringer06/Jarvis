@@ -47,6 +47,15 @@ class LocalModelTests(unittest.TestCase):
             self.assertEqual(response.additional_kwargs["jarvis_action"], action)
             self.assertFalse(response.tool_calls)
 
+    def test_instant_copy_excludes_delegation_without_mutating_shared_adapter(self):
+        self.reply("answer")
+        instant = self.model.with_delegation(False).for_task(None).bind_tools([discover_fixture])
+        instant.invoke([HumanMessage(content="Hello")])
+        self.assertNotIn("delegate", self.chat.bind.call_args.kwargs["format"]["properties"]["action"]["enum"])
+        self.assertTrue(self.model.delegation_enabled)
+        self.model.invoke([HumanMessage(content="Hello")])
+        self.assertIn("delegate", self.chat.bind.call_args.kwargs["format"]["properties"]["action"]["enum"])
+
     def test_tool_selection_and_typed_arguments_are_separate_calls(self):
         model = LocalAgentModel(self.chat).bind_tools([change_fixture])
         self.reply("tool", "change_fixture", text="")

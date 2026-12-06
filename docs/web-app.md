@@ -30,6 +30,15 @@ states, not private model reasoning or a guarantee that the answer is correct.
 Prepared changes still open the usual complete review and permission pop-up.
 See [adaptive delegation](delegation.md) for budgets and limitations.
 
+Use **Response mode** beside Send message to choose **Auto** (the default),
+**Instant** (direct answers/tools without delegation) or **Delegate** (start a
+specialist task plan). Instant still asks for permissions and can take time when
+tools are needed. Delegate skips the model's decision about whether to plan;
+it does not skip context selection, source access or write approval. The chosen
+mode stays selected while the page is open and resets to Auto on reload.
+Direct work keeps its six-call ceiling; delegated work can use 32 calls shared
+by all workers, including any calls already spent selecting context or actions.
+
 **Add a project** requires only a name. If no folder is selected, Jarvis creates
 `projects\<name>` inside the Jarvis directory. The form shows the default location;
 **Choose existing folder** selects an existing project folder instead, and

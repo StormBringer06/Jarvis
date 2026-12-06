@@ -283,8 +283,10 @@ class Application:
     def start(self, task, options, expected_scope=None):
         if not isinstance(task, str) or not task.strip() or len(task) > 6000:
             raise ValueError("Write a message of 1 to 6000 characters")
-        if options != {}:
-            raise ValueError("Task details are inferred from the message")
+        if (not isinstance(options, dict) or set(options) - {"effort"}
+                or options.get("effort", "auto") not in ("auto", "instant", "delegate")):
+            raise ValueError("Choose Auto, Instant or Delegate; task details are inferred from the message")
+        options = {"effort": options.get("effort", "auto")}
         with self.lock:
             self.idle()
             self._check_scope(expected_scope)
@@ -384,7 +386,7 @@ class Application:
     def work(self, job):
         try:
             session = ChatSession(self.model_factory(), job.session_id, workspace_read=False)
-            options = {"capability": "auto"}
+            options = {"capability": "auto", "effort": job.options["effort"]}
             result = session.run_turn(job.task, permission_gate=job, **options)
             # The coordinator prepared one immutable review; tokens stay host-side.
             inference_result = result

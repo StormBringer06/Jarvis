@@ -124,7 +124,7 @@ release does not add automatic post-write task resumption or crash recovery.
 ## Budgets, persistence and UI
 
 Direct work retains the six-model-call default. Interactive chat/CLI permits a
-complex-task ceiling of 24 calls, configured by `DEFAULT_COMPLEX_MODEL_CALLS` in
+complex-task ceiling of 32 calls, configured by `DEFAULT_COMPLEX_MODEL_CALLS` in
 `capabilities.py`. Entering delegation allocates that ceiling once, including
 calls already spent on context and action selection. It never resets counters.
 The existing twenty-tool-call limit remains, with a default limit of 128 planned
@@ -138,6 +138,17 @@ record objectives, dependencies, statuses, evidence links and bounded issues,
 not private reasoning or approval tokens. No write permission survives a restart.
 In-flight plans are held in memory and are not automatically resumed after a
 process failure.
+
+The composer offers **Auto**, **Instant** and **Delegate** response modes. Auto
+uses the model's semantic decision, with instructions to prefer delegation for
+coordinated work. Instant excludes delegation from local action choices and the
+host refuses a delegation request from any adapter. It still allows direct tools
+and permission requests; it does not guarantee immediate completion. Delegate
+bypasses action selection and starts planning after the usual context selection.
+All modes preserve project selection, attachment scopes and approvals. The choice
+applies to subsequent messages while the page is open; reloading defaults to Auto.
+The host accepts only this mode option, not arbitrary capabilities or budgets
+from the browser. An explicit caller-supplied budget remains authoritative.
 
 Plan views reconcile prepared changes with actual host edit states: a proposal
 can become `written_unverified` only after an applied host edit, or `declined`

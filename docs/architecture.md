@@ -27,6 +27,11 @@ existing first semantic decision. A planner declares goals and dependencies;
 scoped specialist workers can delegate further under host-owned state, shared
 budgets and the same registry. Simple requests retain the direct path. This is
 not a universal reviewer loop, and model judgements remain unverified.
+The UI response mode defaults to Auto. Instant disables delegation in task-local
+model choices and at the host boundary; Delegate starts the planning capability
+without an action-selection call. Modes do not change project context or grant
+permissions. Interactive delegated work has a shared 32-call ceiling, while
+direct work retains six calls.
 
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.

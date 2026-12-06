@@ -81,6 +81,43 @@ class WebAppTests(unittest.TestCase):
             dict(name="read_project_file", args={"relative_path": "notes.txt"}, id=f"read-{i}") for i in range(count)]),
             AIMessage(content="The file says original.")]
 
+    def test_response_mode_validation_rejects_unknown_options_before_starting(self):
+        for options in ({"effort": "high"}, {"effort": []}, {"effort": None},
+                        {"capability": "delegated"}, {"effort": "auto", "budget": 100}, []):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.app.start("Hello", options)
+        self.assertFalse(self.app.jobs)
+
+    def test_instant_mode_preserves_project_read_permission(self):
+        self.project()
+        self.script_read()
+        options = {"effort": "instant"}
+        job = self.start(options=options)
+        options["effort"] = "delegate"
+        pending = self.pending(job, "project_read")
+        self.assertEqual(job.options["effort"], "instant")
+        job.decide(pending["id"], False)
+        finished = self.finish(job)
+        self.assertIsNone(finished["result"]["plan"])
+        self.assertNotIn("original", finished["result"]["text"])
+
+    def test_manual_delegate_uses_the_normal_read_and_write_popups(self):
+        from test_delegation import ScriptedModel, plan, goal, task, read_result, composed
+        model = ScriptedModel([plan([goal(facts=())], [task("read", "tool", "read_project_file"),
+            task("write", "tool", "propose_new_text_file", depends=["read"], produces=["report"])]),
+            read_result, composed])
+        self.app.model_factory = lambda: model
+        (self.root / "notes.txt").write_text("Owner: Priya\nReference: REF-735\n", encoding="utf-8")
+        self.project()
+        job = self.start("Prepare report.md from notes.txt", {"effort": "delegate"})
+        read = self.pending(job, "project_read")
+        job.decide(read["id"], True)
+        write = self.pending(job, "file_write")
+        self.assertFalse((self.root / "report.md").exists())
+        job.decide(write["id"], True)
+        self.assertEqual(self.finish(job)["result"]["plan"]["status"], "finished_unverified")
+        self.assertIn("REF-735", (self.root / "report.md").read_text())
+
     def script_table(self):
         self.model.invoke.side_effect = [
             AIMessage(content="", tool_calls=[dict(name="list_spreadsheets", args={}, id="discover")]),

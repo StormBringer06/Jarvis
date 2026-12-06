@@ -129,3 +129,13 @@ profiles isolate execution from routing; adaptive profiles include the existing
 first-decision route. All workers share the same local model and task budget.
 See [delegation results](delegation-results.md) for the measured comparisons,
 failed attempts and remaining limits.
+
+Response-mode profiles `auto_32`, `instant_6` and `delegate_32` exercise the same
+`effort` option used by the browser. Auto starts with six direct calls and can
+enter the shared 32-call delegated ceiling; Instant stays at six; Delegate
+starts planning directly. They differ by design and are not matched-budget
+comparisons with the older explicit twelve-call profiles.
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluations.delegated --profiles auto_32 delegate_32 --cases knowledge report_multiple_sources --repetitions 1 --output data/evaluations/response-modes.json
+```

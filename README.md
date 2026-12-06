@@ -102,6 +102,8 @@ See [the architecture audit](docs/architecture-review.md),
 [semantic tool selection](docs/semantic-agent.md) for execution details.
 Complex tasks can use [adaptive specialist delegation](docs/delegation.md), with
 live plans and the same permission pop-ups and separate write approval.
+The chat composer offers **Auto**, **Instant** and **Delegate** response modes:
+let Jarvis choose, keep the direct path, or start a specialist plan explicitly.
 
 ## Installation
 

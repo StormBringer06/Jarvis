@@ -2,6 +2,7 @@
 const $ = selector => document.querySelector(selector);
 let state, activeJob = null, pendingId = null, polling = false, busy = false;
 let selectedProjectPath = null;
+$('#effort').value = 'auto';
 
 async function api(path, body) {
   const response = await fetch(path, body === undefined ? {} : {
@@ -13,6 +14,7 @@ async function api(path, body) {
 }
 function error(message = '') { $('#error').textContent = message; $('#error').hidden = !message; }
 function controls(working) {
+  $('#effort').disabled = working;
   busy = working;
   for (const id of ['send', 'message', 'scope', 'chats', 'new-chat', 'delete-chat', 'delete-project', 'add-project', 'add-files', 'add-folder', 'choose-project-folder', 'project-name']) $('#' + id).disabled = working;
   for (const button of $('#project-resources').querySelectorAll('button')) button.disabled = working;
@@ -164,7 +166,7 @@ $('#composer').addEventListener('submit', async event => {
   controls(true);
   $('#activity-log').replaceChildren();
   try {
-    const job = await api('/api/tasks', {task, options: {}, scope: scopeData()});
+    const job = await api('/api/tasks', {task, options: {effort: $('#effort').value}, scope: scopeData()});
     $('.welcome')?.remove(); message('You', task); $('#message').value = '';
     activeJob = job.id; poll();
   } catch (err) { controls(false); error(err.message); }
@@ -232,4 +234,11 @@ async function removeResource(resourceId) {
 }
 $('#add-files').addEventListener('click', () => addResources('files'));
 $('#add-folder').addEventListener('click', () => addResources('folder'));
+$('#effort').addEventListener('change', () => {
+  $('#effort-description').textContent = {
+    auto: 'Auto lets Jarvis choose when to use a task plan.',
+    instant: 'Instant uses direct answers and tools without delegation. It can still ask permission.',
+    delegate: 'Delegate starts a specialist task plan. Complex work may take longer.'
+  }[$('#effort').value];
+});
 (async () => { try { await refresh(); if (state.active_job) { activeJob = state.active_job; poll(); } } catch (err) { error(err.message); } })();

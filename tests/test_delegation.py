@@ -425,6 +425,42 @@ class DelegationTests(unittest.TestCase):
         finally:
             workbook.close()
 
+    def test_manual_delegate_bypasses_the_action_selector(self):
+        model = ScriptedModel([self.report_plan(), read_result, extracted, composed])
+        model.invoke = Mock(side_effect=AssertionError("Manual delegation must bypass selection"))
+        result = run_task("Prepare the report", model, project=self.project, policy=self.policy,
+            effort="delegate", session_id=self.session_id)
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual(result.model_calls, 4)
+        self.assertEqual(model.calls[0][0], "planning")
+        model.invoke.assert_not_called()
+        self.assertFalse((self.folder / "report.md").exists())
+
+    def test_instant_blocks_a_delegation_request_from_any_adapter(self):
+        result, model = self.run_model([], automatic=True, effort="instant", capability="auto")
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.model_calls, 1)
+        self.assertEqual(result.tool_calls, 0)
+        self.assertFalse(result.plan)
+        self.assertFalse(model.calls)
+
+    def test_effort_does_not_override_explicit_specialist_arguments(self):
+        result, model = self.run_model([], effort="delegate", capability="inspect_spreadsheet")
+        self.assertEqual(result.status, "needs_input")
+        self.assertEqual(result.model_calls, 0)
+
+    def test_larger_delegated_ceiling_keeps_usage_and_explicit_limits(self):
+        from capabilities import DEFAULT_COMPLEX_MODEL_CALLS
+        budget = Budget(models=2, max_delegated_models=DEFAULT_COMPLEX_MODEL_CALLS)
+        self.assertEqual(budget.max_models, 6)
+        budget.enter_delegation()
+        self.assertEqual((budget.max_models, budget.models), (32, 2))
+        budget.enter_delegation()
+        self.assertEqual(budget.models, 2)
+        explicit = Budget(max_models=9)
+        explicit.enter_delegation()
+        self.assertEqual(explicit.max_models, 9)
+
 
 if __name__ == "__main__":
     unittest.main()

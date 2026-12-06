@@ -19,6 +19,9 @@ PROFILES = {
     "baseline_6": ("general", False, 6), "planned_6": ("delegated", True, 6),
     "baseline_12": ("general", False, 12), "planned_12": ("delegated", True, 12),
     "adaptive_12": ("general", True, 12),
+    "auto_32": ("auto", True, 32),
+    "instant_6": ("instant", True, 6),
+    "delegate_32": ("delegate", True, 32),
 }
 
 
@@ -26,7 +29,11 @@ def worker(args):
     capability, enabled, limit = PROFILES[args.worker_profile]
     model = LocalAgentModel(delegation_enabled=enabled)
     def configure(fixture):
-        fixture.turn_options = lambda: dict(capability=capability, budget=Budget(max_models=limit))
+        if capability in {"auto", "instant", "delegate"}:
+            fixture.turn_options = lambda: dict(effort=capability, budget=Budget(
+                max_models=6, max_delegated_models=limit))
+        else:
+            fixture.turn_options = lambda: dict(capability=capability, budget=Budget(max_models=limit))
     result = run_case(args.worker, "non_reasoning", args.repetition, args.seed, args.fixture_root,
         model=model, configure_fixture=configure)
     result["profile"] = args.worker_profile
@@ -47,6 +54,8 @@ def run(args):
         configuration=dict(profiles=args.profiles, cases=args.cases, repetitions=args.repetitions,
             timeout_seconds=args.timeout, context_tokens=12288, output_tokens=4096, max_tools=20,
             model_limits={name: PROFILES[name][2] for name in args.profiles},
+            direct_model_limits={name: 6 if PROFILES[name][0] in {"auto", "instant", "delegate"}
+                else PROFILES[name][2] for name in args.profiles},
             history_turns=0, manual_shortlist=[], fixture_layout="opaque_sequence"), results=[])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     def save():

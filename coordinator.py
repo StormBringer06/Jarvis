@@ -47,6 +47,7 @@ class Context:
     mcp_error: str | None = None
     diagnostics: list[ModelDiagnostic] = field(default_factory=list)
     task_plan: dict = field(default_factory=dict)
+    effort: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -347,6 +348,9 @@ def agent(task: str, context: Context) -> TaskResult:
             response = model_step(context.budget, context.diagnostics, "action_selection",
                                   lambda: active_model.invoke(visible, reasoning=False), retry=True)
         if response.additional_kwargs.get("jarvis_action") == "delegate":
+            if context.effort == "instant":
+                return TaskResult("general", "partial", "unverified",
+                    "Instant mode does not delegate. Choose Auto or Delegate to use a task plan.")
             return run_delegated(task, context)
         if response.additional_kwargs.get("argument_generation_required"):
             if context.budget.models >= context.budget.max_models:
@@ -591,7 +595,13 @@ def _register_project_tools(registry, project, policy, requested, session_id,
 
 def _run_task(task: str, model, *, project=None, policy=None, capability="auto", budget=None,
              workbook=None, sheet=None, cell_range=None, urls=(), conversation=(),
-             edit_file=None, old_text=None, new_text=None, session_id=None, git_view=None, diagnostics=None) -> TaskResult:
+             edit_file=None, old_text=None, new_text=None, session_id=None, git_view=None, diagnostics=None,
+             effort="auto") -> TaskResult:
+    if effort not in ("auto", "instant", "delegate"):
+        return TaskResult(capability, "needs_input", "unverified", "Choose Auto, Instant or Delegate response mode.")
+    if effort != "auto" and (capability not in {"auto", "general"} or
+                            any((workbook, sheet, cell_range, urls, edit_file, git_view))):
+        return TaskResult(capability, "needs_input", "unverified", "Use response mode with a general conversational task.")
     if not task.strip() or len(task) > 6000:
         return TaskResult(capability, "needs_input", "unverified", "Provide a task of 1 to 6000 characters.")
     if project and project.get("id") is not None and "resources" not in project:
@@ -605,6 +615,8 @@ def _run_task(task: str, model, *, project=None, policy=None, capability="auto",
             continue
         registry.register(tool, Effect.COMPUTE if tool.name == "calculator" else Effect.WORKSPACE_READ)
     resolved_policy = policy if policy is not None else Policy()
+    if effort == "instant" and callable(getattr(type(model), "with_delegation", None)):
+        model = model.with_delegation(False)
     if callable(getattr(type(model), "for_task", None)):
         model = model.for_task(resolved_policy)
     if resolved_policy.available(Effect.PROJECT_CREATE):
@@ -613,6 +625,8 @@ def _run_task(task: str, model, *, project=None, policy=None, capability="auto",
     requested = "propose_edit" if capability == "auto" and edit_file is not None else capability
     if requested == "auto":
         requested = choose_capability(task)
+    if effort == "delegate":
+        requested = "delegated"
     try:
         page_reader, search_tool = create_web_tools(resolved_policy.web_read_urls, resolved_policy.web_search_queries,
                                                    permission_gate=resolved_policy.permission_gate)
@@ -654,6 +668,7 @@ def _run_task(task: str, model, *, project=None, policy=None, capability="auto",
                       project, workbook, sheet, cell_range, tuple(urls), tuple(conversation)[-12:],
                       edit_file, old_text, new_text, session_id, git_view, mcp_error,
                       diagnostics if diagnostics is not None else [])
+    context.effort = effort
     if git_view is not None:
         if capability not in {"auto", "inspect_git"} or any((workbook, sheet, cell_range, urls, edit_file)):
             return TaskResult("inspect_git", "needs_input", "unverified", "Use Git view options in a separate Git inspection task.")

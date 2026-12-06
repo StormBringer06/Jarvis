@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-DEFAULT_COMPLEX_MODEL_CALLS = 24
+DEFAULT_COMPLEX_MODEL_CALLS = 32
 
 
 class Effect(StrEnum):

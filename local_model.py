@@ -45,6 +45,12 @@ class LocalAgentModel:
         bound._policy = policy
         return bound
 
+    def with_delegation(self, enabled):
+        """Return a task-local choice without changing a shared model adapter."""
+        bound = self.bind_tools(self.tools)
+        bound.delegation_enabled = enabled
+        return bound
+
     def _generate(self, bound, messages, stage):
         """Stream host progress and cancellation checks, never draft/reasoning text."""
         gate = getattr(self._policy, "permission_gate", None)
@@ -207,11 +213,15 @@ class LocalAgentModel:
         state = self.ledger(messages)
         if self.delegation_enabled:
             instruction = SystemMessage(content=instruction.content +
-                "\nChoose delegate for a task that benefits from a persistent plan, specialised subtasks or dependent deliverables. "
-                "Choose it before starting work that combines multiple independent sources into an artefact, "
-                "coordinates several dependent deliverables, or needs a multi-stage investigation. "
+                "\nPrefer delegate whenever the request needs coordinated work rather than one straightforward operation. "
+                "Choose delegate BEFORE the first tool call when you need to combine or compare independent sources, "
+                "gather evidence then extract facts and produce an artefact, investigate through dependent steps, "
+                "or fulfil multiple dependent deliverables. These are reasons to plan, not reasons to begin a long direct tool loop. "
+                "If an initially simple task grows into coordinated work, switch to delegate using the evidence already gathered. "
+                "When uncertain between a multi-step direct workflow and delegation, prefer delegate. "
                 "A planner can gather evidence, extract facts, compose outputs and delegate further. "
-                "Answer simple conversational requests directly and use tools directly for straightforward operations. "
+                "Reserve direct answers for simple conversation or self-contained explanations, and direct tools for "
+                "a straightforward lookup, calculation or single change with the needed inputs already available. "
                 "Delegation does not grant permission. For delegate leave arguments={} and text empty.")
         use_reasoning = (self.model.casefold().startswith("qwen3") if self.action_reasoning is None
                          else self.action_reasoning) if reasoning is None else reasoning
