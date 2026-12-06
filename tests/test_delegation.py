@@ -461,6 +461,131 @@ class DelegationTests(unittest.TestCase):
         explicit.enter_delegation()
         self.assertEqual(explicit.max_models, 9)
 
+    def test_bad_answer_allocation_is_replaced_without_retry_or_read(self):
+        answer = goal("answer", "answer", "", False, ())
+        initial = plan([answer], [task("wrong", "tool", "read_project_file", produces=["answer"])])
+        def replace(stage, schema, *args):
+            self.assertNotIn("retry", schema["properties"]["action"]["enum"])
+            return dict(action="replace", tasks=[task("answer", produces=["answer"])], text="")
+        result, model = self.run_model([initial, replace,
+            dict(status="result", text="A direct unverified answer", facts=[], source_observations=[])])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (3, 0))
+
+    def test_read_cannot_be_used_as_a_proposal_and_is_not_dispatched(self):
+        initial = plan([goal(sources=False, facts=())], [task("wrong", "tool", "read_project_file",
+            produces=["report"], tools=["propose_new_text_file"])])
+        replacement = dict(action="replace", text="", tasks=[task("write", "tool", "propose_new_text_file", produces=["report"])])
+        prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
+            relative_path="report.md", content="Draft", content_basis="generated", source_observations=[]))
+        result, model = self.run_model([initial, replacement, prepared])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([receipt.name for receipt in result.receipts], ["propose_new_text_file"])
+
+    def test_intermediate_worker_only_receives_its_downstream_requirements(self):
+        initial = self.report_plan()
+        initial["goals"].append(goal("other", "answer", "", False, ("unrelated_label",)))
+        def narrow(stage, schema, instruction, request, references):
+            labels = schema["properties"]["facts"]["items"]["properties"]["label"]["enum"]
+            self.assertEqual(set(labels), {"owner", "reference"})
+            self.assertNotIn("unrelated_label", instruction)
+            return extracted(stage, schema, instruction, request, references)
+        result, model = self.run_model([initial, read_result, narrow, composed], budget=Budget(max_models=4))
+        self.assertTrue(result.reviews)
+        self.assertEqual(result.plan["goals"][1]["status"], "pending")
+
+    def test_repeated_argument_failure_removes_retry(self):
+        initial = plan([goal("answer", "answer", "", False, ())],
+            [task("read", "tool", "read_project_file")])
+        invalid = dict(status="result", text="", facts=[], source_observations=[])
+        def stop(stage, schema, *args):
+            self.assertNotIn("retry", schema["properties"]["action"]["enum"])
+            return dict(action="stop", tasks=[], text="Arguments remain invalid")
+        result, model = self.run_model([initial, invalid, dict(action="retry", tasks=[], text=""), invalid, stop],
+            budget=Budget(max_models=5))
+        self.assertEqual(result.model_calls, 5)
+        self.assertEqual(result.tool_calls, 0)
+        self.assertEqual(result.plan["nodes"][0]["repeated_failures"], 2)
+
+    def test_repeated_invalid_root_plan_stops_before_spending_the_budget(self):
+        initial = plan([goal("answer", "answer", "", False, ())],
+            [task("wrong", depends=["missing"], produces=["answer"])])
+        repaired = dict(tasks=[task("renamed", depends=["missing"], produces=["answer"])], clarification="")
+        result, model = self.run_model([initial, repaired])
+        self.assertEqual(result.model_calls, 2)
+        self.assertIn("repeated without progress", result.text)
+        self.assertEqual(result.tool_calls, 0)
+
+    def test_renaming_the_same_failed_allocation_cannot_reset_recovery(self):
+        answer = goal("answer", "answer", "", False, ())
+        def wrong(identifier):
+            return task(identifier, "tool", "read_project_file", produces=["answer"])
+        stop = dict(action="stop", tasks=[], text="Needs another worker")
+        result, model = self.run_model([plan([answer], [wrong("first")]), stop,
+            dict(tasks=[wrong("renamed")], clarification=""), stop,
+            dict(tasks=[wrong("again")], clarification="")])
+        self.assertEqual(result.model_calls, 5)
+        self.assertIn("same task allocation", result.text)
+        self.assertEqual(result.tool_calls, 0)
+
+    def test_root_failure_preserves_completed_answers_and_explains_the_gap(self):
+        first = goal("first", "answer", "", False, ())
+        second = {**goal("second", "answer", "", False, ()), "description": "Second requested answer"}
+        initial = plan([first, second], [task("first", produces=["first"]),
+            task("wrong", "tool", "read_project_file", produces=["second"])])
+        result, model = self.run_model([initial,
+            dict(status="result", text="Useful completed first answer", facts=[], source_observations=[]),
+            dict(action="stop", tasks=[], text="Needs reallocation"),
+            dict(tasks=[task("invalid", depends=["missing"], produces=["second"])], clarification="")])
+        self.assertEqual(result.status, "partial")
+        self.assertIn("Useful completed first answer", result.text)
+        self.assertIn("Second requested answer", result.text)
+        self.assertIn("Plan stopped", result.text)
+        self.assertEqual(result.plan["goals"][0]["status"], "satisfied_unverified")
+        self.assertEqual(result.plan["goals"][1]["status"], "pending")
+
+    def test_repeated_reads_count_as_progress_only_when_the_data_changes(self):
+        from capabilities import ToolRegistry, Effect
+        from coordinator import Context
+        from delegation import Delegation
+        from project_tools import create_project_tools
+        registry = ToolRegistry()
+        reader = next(tool for tool in create_project_tools(str(self.folder)) if tool.name == "read_project_file")
+        registry.register(reader, Effect.PROJECT_READ, str(self.folder))
+        budget = Budget()
+        delegation = Delegation("Inspect notes", Context(ScriptedModel([]), self.policy, registry, budget))
+        def read(identifier):
+            return registry.call_batch([dict(name=reader.name, args=dict(relative_path="notes.txt"), id=identifier)], self.policy, budget)[0]
+        self.assertEqual(read("first").status, "succeeded")
+        first = delegation.progress()
+        self.assertEqual(read("second").status, "succeeded")
+        self.assertEqual(delegation.progress(), first)
+        (self.folder / "notes.txt").write_text("Changed source data", encoding="utf-8")
+        self.assertEqual(read("third").status, "succeeded")
+        self.assertNotEqual(delegation.progress(), first)
+
+    def test_nested_intermediate_inherits_downstream_requirements_from_its_owner(self):
+        initial = self.report_plan()
+        initial["tasks"][0].update(kind="delegate", tool="", tools=["read_project_file"])
+        child = dict(tasks=[task("read", "tool", "read_project_file")], clarification="")
+        def read(stage, schema, instruction, request, references):
+            labels = schema["anyOf"][0]["properties"]["facts"]["items"]["properties"]["label"]["enum"]
+            self.assertEqual(set(labels), {"owner", "reference"})
+            return read_result()
+        result, model = self.run_model([initial, child, read, extracted, composed])
+        self.assertEqual(result.status, "needs_approval", result.text)
+
+    def test_root_namespace_names_cannot_create_false_requirement_ancestors(self):
+        from capabilities import ToolRegistry
+        from coordinator import Context
+        from delegation import Delegation
+        delegation = Delegation("Work", Context(ScriptedModel([]), self.policy, ToolRegistry(), Budget()))
+        delegation.goals.extend([goal("unrelated", "answer", "", False, ("other",)),
+                                 goal("needed", "answer", "", False, ("value",))])
+        delegation.add_nodes([task("replan1", produces=["unrelated"])], "root", set(), ["unrelated"])
+        nodes = delegation.add_nodes([task("worker", produces=["needed"])], "root/replan1", set(), ["needed"])
+        self.assertEqual([goal["id"] for goal in delegation.requirements(nodes[0])], ["needed"])
+
 
 if __name__ == "__main__":
     unittest.main()

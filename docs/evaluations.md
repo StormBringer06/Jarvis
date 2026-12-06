@@ -139,3 +139,11 @@ comparisons with the older explicit twelve-call profiles.
 ```powershell
 .\.venv\Scripts\python.exe -m evaluations.delegated --profiles auto_32 delegate_32 --cases knowledge report_multiple_sources --repetitions 1 --output data/evaluations/response-modes.json
 ```
+
+For paired runtime comparisons, `--reference-root PATH` runs previous/current
+workers from separate source roots using the same Python environment, model,
+case, seed, profile budget and deadline. The reference must be a separate Jarvis
+source snapshot; it supplies code, never the personal database or workspace.
+Both sets of source hashes are retained. Trials run serially and their order
+reverses on alternate repetitions. Temporary fixture databases remain isolated
+from both source trees. Raw reports stay in ignored `data/evaluations/`.

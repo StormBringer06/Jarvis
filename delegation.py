@@ -5,6 +5,7 @@ an interpretation of the request, never permission or a truth certificate.
 """
 from copy import deepcopy
 from dataclasses import dataclass, field
+from hashlib import sha256
 import json
 from pathlib import PurePosixPath, PureWindowsPath
 from uuid import uuid4
@@ -72,6 +73,10 @@ def needs_sources(goal):
     return goal["requires_sources"] or goal["minimum_sources"] > 0
 
 
+def fingerprint(value):
+    return sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
 @dataclass
 class Bundle:
     receipts: list[str] = field(default_factory=list)
@@ -107,6 +112,7 @@ class Delegation:
         self.scope_transition = None
         self.clarification = ""
         self.stopped = False
+        self.failures = {}
         self.state = dict(version=1, status="planning", goals=self.goals, nodes=self.nodes,
                           project_id=context.project.get("id") if context.project else None,
                           note="Plan interpretation and model outputs remain unverified. Approval is separate.")
@@ -253,18 +259,70 @@ class Delegation:
                 done.add(task["id"])
                 pending.remove(task)
 
-    def add_nodes(self, tasks, parent, allowed, produces):
+    def add_nodes(self, tasks, parent, allowed, produces, owner=None):
         self.validate_tasks(tasks, allowed, produces)
         result = []
         for task in tasks:
             node = {**deepcopy(task), "key": f"{parent}/{task['id']}", "parent": parent,
-                    "status": "pending", "receipt_ids": [], "source_ids": [], "issue": ""}
+                    "owner": owner, "status": "pending", "receipt_ids": [], "source_ids": [], "issue": ""}
             self.nodes.append(node)
             result.append(node)
         return result
 
     def required(self, node):
         return [goal for goal in self.goals if goal["id"] in node["goal_ids"]]
+
+    def requirements(self, node):
+        """Only this branch's deliverables, including downstream consumers."""
+        selected, pending = set(), [node]
+        by_key = {item["key"]: item for item in self.nodes}
+        visited = set()
+        while pending:
+            current = pending.pop()
+            if current["key"] in visited:
+                continue
+            visited.add(current["key"])
+            selected.update(current["goal_ids"])
+            if current.get("owner") in by_key:
+                pending.append(by_key[current["owner"]])
+            for sibling in self.nodes:
+                if sibling["parent"] == current["parent"] and current["id"] in sibling["depends_on"]:
+                    pending.append(sibling)
+        return [goal for goal in self.goals if goal["id"] in selected]
+
+    def progress(self):
+        """Novel successful data and fulfilled goals; renaming work is not progress."""
+        receipts = {fingerprint([receipt.name, receipt.arguments,
+            None if receipt.artifact.get("kind") == "edit_proposal" else receipt.content])
+            for receipt in self.context.registry.history if receipt.status == "succeeded"}
+        facts = {fingerprint([fact["label"], fact["value"], fact["quote"]])
+            for bundle in self.outputs.values() for fact in bundle.facts}
+        return fingerprint([sorted(receipts), sorted(facts),
+            [(goal["id"], goal["status"]) for goal in self.goals], self.state.get("project_id")])
+
+    def record_failure(self, node, error):
+        key = fingerprint([node["kind"], node["tool"], sorted(node["tools"]), sorted(node["goal_ids"]),
+                           error.code, str(error), self.progress()])
+        self.failures[key] = self.failures.get(key, 0) + 1
+        node["repeated_failures"] = self.failures[key]
+        if self.failures[key] >= 3:
+            raise ContractError("Repeated failure without new evidence or a fulfilled deliverable; reallocate this work.", "no_progress")
+
+    def response(self):
+        parts = [self.answers[goal["id"]] for goal in self.goals if goal["id"] in self.answers]
+        unfinished = [goal["description"] for goal in self.goals if goal["status"] == "pending"]
+        if unfinished:
+            parts.append("Unfinished deliverables: " + "; ".join(unfinished))
+        issues = list(dict.fromkeys(node["issue"] for node in self.nodes if node["status"] == "blocked" and node["issue"]))
+        if issues:
+            parts.append("Blocked work: " + "; ".join(issues[-4:]))
+        if self.state.get("issue"):
+            parts.append("Plan stopped: " + self.state["issue"])
+        if any(goal["status"] == "awaiting_approval" for goal in self.goals):
+            parts.append("Prepared changes require separate host review and human approval. No file has been written.")
+        if self.clarification:
+            parts.append(self.clarification)
+        return "\n\n".join(parts) or "Planned evidence gathering finished; interpretations remain unverified."
 
     def fact_map(self, bundle):
         result = {}
@@ -310,8 +368,29 @@ class Delegation:
                 if mapping[label]["value"] not in content:
                     raise ContractError(f"Output omits the required literal fact: {label}", "omitted_fact")
 
+    def worker_tool(self, node, allowed, goals):
+        if node["kind"] != "tool":
+            if any(goal["kind"] != "answer" for goal in goals):
+                raise ContractError("Reasoning cannot fulfil an evidence or proposal goal. Allocate a suitable tool worker.", "incompatible_goal_kind")
+            return None
+        tool = next((tool for tool in self.available(allowed) if tool.name == node["tool"]), None)
+        if tool is None:
+            raise ContractError("Selected tool is no longer available within this scope", "missing_tool")
+        if any(goal["kind"] == "answer" for goal in goals):
+            raise ContractError("An answer needs a reasoning worker. Gather inputs in a separate tool task, then depend on it.", "incompatible_goal_kind")
+        proposal_tool = (tool.metadata or {}).get("delegation_outcome") == "proposal"
+        if any(goal["kind"] == "proposal" for goal in goals) and not proposal_tool:
+            raise ContractError("A proposal goal needs a proposal tool. Gathering inputs is a separate prerequisite.", "incompatible_goal_kind")
+        if proposal_tool and any(goal["kind"] == "evidence" for goal in goals):
+            raise ContractError("An unapplied proposal cannot fulfil an evidence goal. Split gathering and preparation.", "incompatible_goal_kind")
+        if proposal_tool and not any(goal["kind"] == "proposal" for goal in goals):
+            raise ContractError("A proposal worker must identify its actual proposal deliverable", "incompatible_goal_kind")
+        return tool
+
     def work(self, node, inputs, allowed):
         goals = self.required(node)
+        tool = self.worker_tool(node, allowed, goals)
+        requirements = self.requirements(node)
         consuming_goals = [goal for goal in goals if goal["kind"] != "evidence"]
         sources = self.sources(inputs)
         instruction = (PROFILES[node["specialist"]] +
@@ -320,8 +399,8 @@ class Delegation:
             "in those cases arguments is null and text states the missing work. "
             "A result is not permission, human approval, or independently verified truth.\n"
             + json.dumps(dict(deliverables=goals, source_observations=sources, prior_feedback=node["issue"])))
-        instruction += "\nRead-only root requirements, including exact fact labels for intermediate extraction workers:\n" + json.dumps(
-            [{key: goal[key] for key in ("id", "description", "kind", "required_facts")} for goal in self.goals])
+        instruction += "\nRead-only requirements for this branch; intermediate tasks supply its downstream workers:\n" + json.dumps(
+            [{key: goal[key] for key in ("id", "description", "kind", "required_facts")} for goal in requirements])
         instruction += ("\nFor each new literal fact choose an evidence_id and copy its value exactly. "
             "evidence_id=user refers only to the original request, not the subtask or planner's paraphrase. "
             "Tool records identify their own evidence_id. The host derives the supporting quote; do not copy quotes or invent evidence.\n"
@@ -337,21 +416,13 @@ class Delegation:
             source_schema["minItems"] = required_source_count
         common = dict(status=dict(type="string", enum=["result", "delegate", "blocked"]), text=string(4000),
                       source_observations=source_schema)
-        labels = sorted({label for goal in self.goals for label in goal["required_facts"]})
+        labels = sorted({label for goal in requirements for label in goal["required_facts"]})
         fact_schema = obj(dict(label=dict(type="string", enum=labels) if labels else string(60), value=string(800),
             evidence_id=dict(type="string", enum=list(self.fact_evidence(inputs)))))
         common["facts"] = sequence(fact_schema)
-        tool = None
-        if node["kind"] == "tool":
-            tool = next((tool for tool in self.available(allowed) if tool.name == node["tool"]), None)
-            if tool is None:
-                raise ContractError("Selected tool is no longer available within this scope")
-            if any(goal["kind"] == "answer" for goal in goals):
-                raise ContractError("Use a reasoning worker after gathering inputs to fulfil an answer deliverable")
-            if (tool.metadata or {}).get("delegation_outcome") == "proposal" and not any(goal["kind"] == "proposal" for goal in goals):
-                raise ContractError("A proposal worker must identify its actual proposal deliverable")
-            if any(needs_sources(goal) for goal in consuming_goals) and not sources:
-                raise ContractError("Gather the missing evidence before composing this source-based deliverable")
+        if not labels:
+            common["facts"]["maxItems"] = 0
+        if tool:
             definition = deepcopy(convert_to_openai_tool(tool)["function"])
             parameters = definition["parameters"]
             definitions = parameters.pop("$defs", {})
@@ -369,12 +440,13 @@ class Delegation:
                     parameters["required"] = list(dict.fromkeys([*parameters.get("required", []), "source_observations"]))
             # Result mode must contain real arguments. Control modes may delegate
             # or report a blocker, but cannot masquerade as executable work.
-            schema = dict(anyOf=[obj({**common, "status": dict(const="result"), "arguments": parameters}),
+            schema = dict(anyOf=[obj({**common, "status": dict(const="result"), "text": dict(const=""), "arguments": parameters}),
                 obj({**common, "status": dict(type="string", enum=["delegate", "blocked"]),
                      "source_observations": dict(type="array", items=string(), maxItems=0), "arguments": dict(type="null")})])
             if definitions:
                 schema["$defs"] = definitions
             instruction += ("\nConstruct complete arguments for this exact tool; it does not gather missing inputs. "
+                "For result mode, text is empty: the actual tool receipt supplies the result. "
                 "Return any missing literal fact records alongside the arguments when their values are already in the supplied text or input evidence. "
                 "Existing fact records need not be repeated. Each new record needs its host-provided evidence_id; "
                 "use user only for a value actually inline in the original request.\n") + json.dumps(
@@ -473,7 +545,7 @@ class Delegation:
             self.stopped = True
             raise ContractError("Child plan requires clarification")
         node["expansions"] = node.get("expansions", 0) + 1
-        children = self.add_nodes(plan["tasks"], node["key"] + f"/delegate{node['expansions']}", scoped, node["goal_ids"])
+        children = self.add_nodes(plan["tasks"], node["key"] + f"/delegate{node['expansions']}", scoped, node["goal_ids"], owner=node["key"])
         if not children:
             raise ContractError("Delegation produced no executable tasks")
         output = self.group(children, scoped, inputs)
@@ -485,20 +557,23 @@ class Delegation:
 
     def repair(self, node, inputs, allowed):
         allowed = set(node["tools"]) | ({node["tool"]} if node["tool"] else set())
-        actions = ["replace", "clarify", "stop"] if node.get("issue_code") in {"missing_sources", "incompatible_goal_kind", "missing_tool"} else ["retry", "replace", "clarify", "stop"]
+        structural = node.get("issue_code") in {"missing_sources", "incompatible_goal_kind", "missing_tool"}
+        actions = ["replace", "clarify", "stop"] if structural or node.get("repeated_failures", 0) >= 2 else ["retry", "replace", "clarify", "stop"]
         schema = obj(dict(action=dict(type="string", enum=actions),
             tasks=sequence(task_schema(list(allowed), node["goal_ids"]), 12), text=string(500)))
         result = self.call("replanning", schema,
             "Repair a failed subtask while retaining the original deliverables. Retry for correctable arguments, "
             "or replace with smaller dependent workers. You may gather missing information if tools permit. "
             "Never drop a required goal or treat a failed call as evidence. Choose clarify or stop when needed.\n"
-            + json.dumps(dict(profiles=PROFILES, node=node, goals=self.goals,
+            "A wrong worker/tool allocation cannot be fixed by retrying its arguments. Replace it with correctly typed dependent tasks. "
+            "If the scoped tools cannot gather the missing inputs, stop this worker so the root can reallocate it.\n"
+            + json.dumps(dict(profiles=PROFILES, node=node, goals=self.requirements(node),
                 tools=[dict(name=tool.name, description=tool.description[:200]) for tool in self.available(allowed)])),
             self.task, self.references(inputs))
         if result["action"] == "retry":
             return None
         if result["action"] == "replace":
-            children = self.add_nodes(result["tasks"], node["key"] + f"/repair{node.get('repairs', 0)}", allowed, node["goal_ids"])
+            children = self.add_nodes(result["tasks"], node["key"] + f"/repair{node.get('repairs', 0)}", allowed, node["goal_ids"], owner=node["key"])
             if not children:
                 raise ContractError("Repair provided no work")
             output = self.group(children, allowed, inputs)
@@ -545,6 +620,7 @@ class Delegation:
                             node["issue"] = str(exc)[:500]
                             node["issue_code"] = exc.code
                             node["repairs"] = node.get("repairs", 0) + 1
+                            self.record_failure(node, exc)
                             output = self.repair(node, inputs, allowed)
                             if output is not None:
                                 break
@@ -587,6 +663,7 @@ class Delegation:
         try:
             allowed = {tool.name for tool in self.available()}
             feedback, previous, ids = "", None, None
+            invalid_plans = {}
             while True:
                 try:
                     plan = self.plan(self.task + ("\nCorrect this plan validation problem: " + feedback +
@@ -612,14 +689,24 @@ class Delegation:
                 except ContractError as exc:
                     feedback = str(exc)
                     self.state["planning_issue"] = feedback
+                    key = fingerprint([exc.code, feedback, self.progress()])
+                    invalid_plans[key] = invalid_plans.get(key, 0) + 1
+                    if invalid_plans[key] >= 2:
+                        raise ContractError("Plan validation repeated without progress: " + feedback, "no_progress")
             if plan["clarification"]:
                 self.clarification = plan["clarification"]
                 self.state["status"] = "needs_input"
             else:
                 nodes = self.add_nodes(plan["tasks"], "root", allowed, ids)
                 self.state["status"] = "running"
+                allocations = {}
                 while True:
                     try:
+                        key = fingerprint([self.progress(), sorted(fingerprint([node["kind"], node["tool"],
+                            sorted(node["tools"]), sorted(node["goal_ids"]), len(node["depends_on"])]) for node in nodes)])
+                        allocations[key] = allocations.get(key, 0) + 1
+                        if allocations[key] >= 3:
+                            raise ContractError("The same task allocation failed repeatedly without new evidence or fulfilled deliverables.", "no_progress")
                         output = self.group(nodes, allowed, inputs)
                         remaining = [goal["id"] for goal in self.goals if goal["status"] == "pending"]
                         if not remaining or self.stopped or self.clarification or self.context.budget.models >= self.context.budget.max_models:
@@ -666,14 +753,9 @@ class Delegation:
                 unfinished = bool(unresolved) or any(node["status"] not in {"done", "review_ready"} for node in nodes)
                 proposals = any(goal["status"] == "awaiting_approval" for goal in self.goals)
                 self.state["status"] = "needs_input" if self.clarification else "partial" if unfinished else "awaiting_approval" if proposals else "finished_unverified"
-                text = "\n\n".join(self.answers[goal["id"]] for goal in self.goals if goal["id"] in self.answers)
-                if unresolved:
-                    text += "\n\nUnfinished deliverables: " + "; ".join(goal["description"] for goal in unresolved)
-                if proposals:
-                    text += "\n\nPrepared changes require separate host review and human approval. No file has been written."
                 self.publish()
                 return TaskResult("delegated", "needs_input" if self.clarification else "partial" if unfinished else "needs_approval" if proposals else "answered",
-                    "unverified", self.clarification or text or "Planned evidence gathering finished; interpretations remain unverified.", plan=self.state)
+                    "unverified", self.response(), plan=self.state)
         except ModelCancelled:
             self.state["status"] = "cancelled"
             self.publish()
@@ -683,7 +765,7 @@ class Delegation:
             self.state["issue"] = str(exc)[:500] if isinstance(exc, ContractError) else type(exc).__name__
         self.publish()
         return TaskResult("delegated", "needs_input" if self.clarification else "partial", "unverified",
-            self.clarification or "The plan could not finish. No completion is claimed.", plan=self.state)
+            self.response(), plan=self.state)
 
 
 def run_delegated(task, context):

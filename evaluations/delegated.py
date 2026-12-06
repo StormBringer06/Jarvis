@@ -51,6 +51,8 @@ def run(args):
         model=dict(name=installed.model, digest=installed.digest),
         git_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         source_sha256={name: sha256((ROOT / name).read_bytes()).hexdigest() for name in sources},
+        reference_sha256={name: sha256((args.reference_root / name).read_bytes()).hexdigest() for name in sources}
+            if args.reference_root else None,
         configuration=dict(profiles=args.profiles, cases=args.cases, repetitions=args.repetitions,
             timeout_seconds=args.timeout, context_tokens=12288, output_tokens=4096, max_tools=20,
             model_limits={name: PROFILES[name][2] for name in args.profiles},
@@ -65,14 +67,18 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix="jarvis-delegated-") as directory:
         for repetition in range(args.repetitions):
             for case in args.cases:
-                for profile in args.profiles if repetition % 2 == 0 else list(reversed(args.profiles)):
-                    emit("progress", case=case, profile=profile, repetition=repetition, stage="started")
+                variants = [(profile, profile, ROOT) for profile in args.profiles]
+                if args.reference_root:
+                    variants = [(f"{version}/{profile}", profile, root) for profile in args.profiles
+                        for version, root in (("previous", args.reference_root), ("current", ROOT))]
+                for label, profile, root in variants if repetition % 2 == 0 else list(reversed(variants)):
+                    emit("progress", case=case, profile=label, repetition=repetition, stage="started")
                     command = [sys.executable, "-m", "evaluations.delegated", "--worker", case,
                         "--worker-profile", profile, "--repetition", str(repetition), "--seed", str(args.seed),
                         "--fixture-root", str(Path(directory) / f"sample-{len(report['results']):04d}")]
                     started = time.monotonic()
                     try:
-                        completed = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=args.timeout)
+                        completed = subprocess.run(command, cwd=root, capture_output=True, timeout=args.timeout)
                         events = parse_events(completed.stdout)
                         result = next((event["result"] for event in reversed(events) if event["kind"] == "result"), None)
                         if completed.returncode or result is None:
@@ -82,11 +88,11 @@ def run(args):
                         result = dict(outcome="timed_out", elapsed_seconds=round(time.monotonic() - started, 3),
                             model_calls=None, tool_calls=None, last_stage=next((event["stage"] for event in reversed(events)
                                 if event["kind"] == "progress"), None))
-                    result.update(case=case, profile=profile, repetition=repetition)
+                    result.update(case=case, profile=label, repetition=repetition)
                     result.setdefault("argument_checks", [event["record"] for event in events if event["kind"] == "argument_check"])
                     report["results"].append(result)
                     save()
-                    emit("result", case=case, profile=profile, repetition=repetition, outcome=result["outcome"])
+                    emit("result", case=case, profile=label, repetition=repetition, outcome=result["outcome"])
     report["finished_at"] = datetime.now(timezone.utc).isoformat()
     save()
     print(json.dumps(report["summary"], indent=2))
@@ -100,6 +106,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--seed", type=int, default=20261206)
     parser.add_argument("--output", type=Path, default=ROOT / "data/evaluations/delegated.json")
+    parser.add_argument("--reference-root", type=Path, help="Read-only source snapshot for paired previous/current trials")
     parser.add_argument("--worker", choices=CASES)
     parser.add_argument("--worker-profile", choices=PROFILES)
     parser.add_argument("--repetition", type=int, default=0)
@@ -107,6 +114,10 @@ def main():
     args = parser.parse_args()
     if args.repetitions < 1 or args.timeout <= 0:
         parser.error("Repetitions and deadline must be positive")
+    if args.reference_root:
+        args.reference_root = args.reference_root.resolve()
+        if args.reference_root == ROOT or not (args.reference_root / "evaluations/delegated.py").is_file():
+            parser.error("Reference root must be a separate Jarvis source snapshot")
     if args.worker:
         if args.worker_profile is None or args.fixture_root is None:
             parser.error("Workers require a profile and fixture root")

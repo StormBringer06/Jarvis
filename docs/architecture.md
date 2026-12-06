@@ -32,6 +32,11 @@ model choices and at the host boundary; Delegate starts the planning capability
 without an action-selection call. Modes do not change project context or grant
 permissions. Interactive delegated work has a shared 32-call ceiling, while
 direct work retains six calls.
+Delegated workers receive branch-specific requirements. Host preflight checks
+reject unsuitable allocations before dispatch, and recovery distinguishes
+argument corrections from replacement tasks. Repeated failures without actual
+progress stop bounded work while preserving completed answers and unfinished
+goals; model judgements remain unverified.
 
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.

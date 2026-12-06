@@ -103,6 +103,37 @@ repair. If necessary, the root coordinator can allocate a different worker from
 the root's existing authority while retaining the goals and successful evidence.
 Neither path restores a denied grant or resets usage.
 
+Recovery distinguishes structural allocation errors from correctable worker
+arguments. Tool workers cannot fulfil answer goals, readers cannot fulfil
+proposal goals, and reasoning cannot fulfil evidence/proposal goals. These
+checks use registered tool metadata and typed goal contracts before generation
+or dispatch; they do not match user wording. Structural errors require
+replacement, clarification or stopping, rather than another argument retry.
+
+Workers receive only their branch's root requirements, including the requirements
+of downstream consumers and the containing delegated task. Fact labels from
+unrelated branches are omitted. A tool result has empty narrative text: its
+actual receipt supplies the result. Existing dependency-scoped evidence and
+permission-controlled tool subsets remain in force.
+Containing tasks are linked explicitly by the host. Requirements are not
+inferred from key prefixes or model-chosen task names; nested intermediate work
+can inherit the requirements of its containing task's downstream consumers.
+
+Recovery counts repeated failure signatures against actual progress. A second
+identical failure removes the retry option; a third blocks that worker and leaves
+root reallocation available. Repeating the same root allocation for a third time
+without progress stops the plan. Repeating a root validation error after its
+correction attempt stops planning. Root allocation checks ignore task names;
+new call IDs and repeated unchanged reads do not count as progress. New successful data,
+validated facts, fulfilled goals or a host scope transition can constitute
+progress. Global model/tool/node budgets remain the final bounds.
+
+These checks do not decide which interpretation is correct, and novel mistakes
+can still consume the shared budget. When work stops, the host preserves
+completed goal answers, identifies unfinished deliverables and reports bounded
+failure feedback. It does not spend another model call inventing a completion
+summary. Prepared changes still require their full separate approval.
+
 Denied access stops the task tree. Cancellation closes streamed generation at
 the next received chunk and prevents further dispatch. An already dispatched
 operation may finish; its actual receipts remain in the audit log.

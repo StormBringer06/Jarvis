@@ -158,6 +158,55 @@ validation, retained budget counters and the real read/write approval pop-ups.
 The follow-up full suite passed 388 tests; JavaScript syntax and Git whitespace
 checks also passed.
 
+## Worker contracts and recovery follow-up
+
+`recovery-comparison.json` compared the revised runtime against a source snapshot
+of commit `f1ce5c7`. Both versions used explicit planning with twelve model calls,
+twenty tool calls, the same installed model/digest, fixture seed, context/output
+limits and a 120-second deadline. There was one trial per case/version, run
+serially with the previous version first. Both source-hash sets were recorded.
+This is a small development comparison on reused cases, not a held-out accuracy
+estimate; ordering, cache effects and generation variability remain limitations.
+
+| Case | Previous outcome / calls / seconds | Revised outcome / calls / seconds |
+| --- | --- | --- |
+| Source-based report | Failed / 12 / 61.953 | Passed / 3 / 19.937 |
+| Supplied-text report | Passed / 2 / 14.828 | Passed / 2 / 13.891 |
+| File inspection | Failed / 12 / 41.453 | Failed / 7 / 26.656 |
+| Spreadsheet edit | Failed / 3 / 20.890 | Failed / 12 / 57.953 |
+
+The revised runtime passed 2/4 against 1/4 previously. Neither version timed out.
+Median durations were 23.297 and 31.172 seconds respectively. The supplied-text
+report needed only a proposal, preserving the path without an arbitrary read.
+File inspection still failed, but its stalled recovery stopped after seven
+calls instead of exhausting twelve. Spreadsheet planning remained unsuccessful
+and spent more calls, so recovery is not uniformly faster or more accurate.
+
+The retained changes narrow branch requirements, remove unused tool-result
+narrative, reject unsuitable allocations before generation/dispatch, distinguish
+replacement from argument correction, detect repeated failures/root allocations
+without progress, and preserve completed answers on later failure. No request
+phrases select workflows. Shared budgets, source checks and human approval remain
+in force. The ten new offline tests exercise these host guarantees, including
+the distinction between repeated unchanged reads and actually changed data.
+
+After this paired cohort, the final ownership review replaced key-prefix
+ancestry with explicit host-owned parent links, and added regressions for nested
+intermediate work and task names resembling root namespaces. A separate retained
+runtime confirmation is recorded in `recovery-confirmation.json`; its source
+hashes distinguish it from the paired development cohort.
+That confirmation also passed 2/4 with no timeouts: source report 3 calls/
+22.766 seconds, supplied report 2/12.453, file inspection failed at 7/28.953,
+and spreadsheet editing failed at 10/50.937. Its median was 25.859 seconds.
+The reports therefore passed again, while the two unresolved task types remain
+failures. This follow-up was not a new paired baseline comparison.
+The final full offline suite passed 398 tests, including all ten new recovery
+and ownership tests. Git whitespace checks also passed.
+
+These results support retaining the host safeguards and show a narrow report
+gain. They do not establish reliable planning, general spreadsheet competence,
+or an improvement in automatic delegation selection.
+
 ## Interpretation and limits
 
 The task tree gives the model narrower jobs and gives the host explicit state,
