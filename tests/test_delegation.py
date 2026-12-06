@@ -488,15 +488,17 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual(result.plan["goals"][0]["status"], "satisfied_unverified")
         self.assertEqual(result.plan["nodes"][0]["declared_sources"], [result.receipts[0].call_id])
 
-    def test_read_cannot_be_used_as_a_proposal_and_is_not_dispatched(self):
+    def test_proposal_worker_can_read_then_prepare_without_extra_planned_nodes(self):
         initial = plan([goal(sources=False, facts=())], [task("wrong", "tool", "read_project_file",
             produces=["report"], tools=["propose_new_text_file"])])
-        replacement = dict(action="replace", text="", tasks=[task("write", "tool", "propose_new_text_file", produces=["report"])])
+        selection = dict(action="tool", tool="propose_new_text_file", goal_id="report", text="")
         prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
             relative_path="report.md", content="Draft", content_basis="generated", source_observations=[]))
-        result, model = self.run_model([initial, replacement, prepared])
+        result, model = self.run_model([initial, read_result, selection, prepared])
         self.assertEqual(result.status, "needs_approval", result.text)
-        self.assertEqual([receipt.name for receipt in result.receipts], ["propose_new_text_file"])
+        self.assertEqual([receipt.name for receipt in result.receipts], ["read_project_file", "propose_new_text_file"])
+        self.assertEqual(len(result.plan["nodes"]), 1)
+        self.assertFalse((self.folder / "report.md").exists())
 
     def test_intermediate_worker_only_receives_its_downstream_requirements(self):
         initial = self.report_plan()
@@ -533,11 +535,11 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual(result.tool_calls, 0)
 
     def test_renaming_the_same_failed_allocation_cannot_reset_recovery(self):
-        proposal = goal(sources=False, facts=())
+        evidence = goal("evidence", "evidence", "", False, ())
         def wrong(identifier):
-            return task(identifier, "tool", "read_project_file", produces=["report"])
+            return task(identifier, "tool", "propose_new_text_file", produces=["evidence"])
         stop = dict(action="stop", tasks=[], text="Needs another worker")
-        result, model = self.run_model([plan([proposal], [wrong("first")]), stop,
+        result, model = self.run_model([plan([evidence], [wrong("first")]), stop,
             dict(tasks=[wrong("renamed")], clarification=""), stop,
             dict(tasks=[wrong("again")], clarification="")])
         self.assertEqual(result.model_calls, 5)
@@ -797,6 +799,209 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual((result.model_calls, result.tool_calls), (2, 0))
         self.assertFalse(result.reviews)
         self.assertFalse((self.folder / "report.md").exists())
+
+    def proposal_loop_plan(self, first="read_project_file", sources=True, facts=("owner", "reference")):
+        return plan([goal(sources=sources, facts=facts)], [task("report", "tool", first,
+            tools=["read_project_file", "propose_new_text_file"], produces=["report"], specialist="compose")])
+
+    def proposal_choice(self, tool="propose_new_text_file", goal_id="report"):
+        return dict(action="tool", tool=tool, goal_id=goal_id, text="")
+
+    def grounded_proposal(self, *args):
+        result = composed(*args)
+        result["facts"] = extracted(*args)["facts"]
+        return result
+
+    def test_proposal_worker_gathers_and_preserves_actual_source_facts(self):
+        result, model = self.run_model([self.proposal_loop_plan(), read_result,
+            self.proposal_choice(), self.grounded_proposal])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (4, 2))
+        self.assertEqual(len(result.plan["nodes"]), 1)
+        self.assertFalse((self.folder / "report.md").exists())
+        review = result.reviews[0]
+        written = perform_edit_action("approve", review.proposal_id, self.project_id, self.session_id, review.token)
+        self.assertEqual(written.status, "completed", written.text)
+        self.assertIn("REF-735", (self.folder / "report.md").read_text())
+
+    def test_producing_worker_can_choose_missing_inputs_before_arguments(self):
+        result, model = self.run_model([self.proposal_loop_plan(first="propose_new_text_file"),
+            self.proposal_choice("read_project_file", ""), read_result, self.proposal_choice(), self.grounded_proposal])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([receipt.name for receipt in result.receipts], ["read_project_file", "propose_new_text_file"])
+        self.assertEqual(model.calls[1][0], "worker_selection")
+
+    def test_proposal_retry_keeps_gathered_data_and_retries_only_preparation(self):
+        def invalid(*args):
+            reply = self.grounded_proposal(*args)
+            reply["arguments"]["source_observations"] = []
+            return reply
+        result, model = self.run_model([self.proposal_loop_plan(), read_result, self.proposal_choice(), invalid,
+            dict(action="retry", tasks=[], text="Use the actual observation"), self.grounded_proposal], budget=Budget(max_models=6))
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (6, 2))
+        self.assertEqual([receipt.name for receipt in result.receipts].count("read_project_file"), 1)
+
+    def test_worker_cannot_select_a_tool_outside_its_scope(self):
+        initial = plan([goal(sources=False, facts=())], [task("report", tools=["propose_new_text_file"], produces=["report"])])
+        result, model = self.run_model([initial, self.proposal_choice("read_project_file", "")], budget=Budget(max_models=2))
+        self.assertEqual(result.tool_calls, 0)
+        self.assertFalse(result.reviews)
+        self.assertEqual(result.plan["nodes"][0]["issue_code"], "invalid_schema")
+
+    def test_reading_does_not_complete_a_proposal_goal(self):
+        result, model = self.run_model([self.proposal_loop_plan(), read_result], budget=Budget(max_models=2))
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.tool_calls, 1)
+        self.assertFalse(result.reviews)
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+
+    def test_root_reallocation_reuses_a_scoped_workers_successful_read(self):
+        initial = plan([goal()], [task("read", "tool", "read_project_file", produces=["report"])])
+        result, model = self.run_model([initial, read_result,
+            dict(action="stop", tasks=[], text="This scope cannot prepare files"),
+            dict(tasks=[task("write", "tool", "propose_new_text_file", produces=["report"])], clarification=""),
+            self.grounded_proposal])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual(result.tool_calls, 2)
+        self.assertEqual(result.plan["root_revisions"], 1)
+
+    def test_wrong_proposal_path_is_rejected_after_gathering_before_preparation(self):
+        def wrong(*args):
+            reply = self.grounded_proposal(*args)
+            reply["arguments"]["relative_path"] = "other.md"
+            return reply
+        result, model = self.run_model([self.proposal_loop_plan(), read_result, self.proposal_choice(), wrong,
+            dict(action="stop", tasks=[], text="Wrong output path")], budget=Budget(max_models=5))
+        self.assertEqual(result.tool_calls, 1)
+        self.assertFalse(result.reviews)
+        self.assertFalse((self.folder / "other.md").exists())
+
+    def test_one_worker_links_each_actual_proposal_to_its_own_goal(self):
+        first = goal("first", path="first.md", sources=False, facts=())
+        second = goal("second", path="second.md", sources=False, facts=())
+        initial = plan([first, second], [task("files", tools=["propose_new_text_file"], produces=["first", "second"])])
+        def prepared(path):
+            return dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
+                relative_path=path, content=path, content_basis="generated", source_observations=[]))
+        result, model = self.run_model([initial, self.proposal_choice(goal_id="first"), prepared("first.md"),
+            self.proposal_choice(goal_id="second"), prepared("second.md")])
+        self.assertEqual(len(result.reviews), 2, result.text)
+        memory.save_session_turn(self.session_id, self.project_id, "Prepare two files", result)
+        review = result.reviews[0]
+        perform_edit_action("approve", review.proposal_id, self.project_id, self.session_id, review.token)
+        states = {goal["id"]: goal["status"] for goal in memory.session_task_plans(self.session_id)[result.run_id]["goals"]}
+        self.assertEqual(states, dict(first="written_unverified", second="awaiting_approval"))
+        self.assertFalse((self.folder / "second.md").exists())
+
+    def test_prepared_goal_survives_a_later_blockage_in_the_same_worker(self):
+        first = goal("first", path="first.md", sources=False, facts=())
+        second = goal("second", path="second.md", sources=False, facts=())
+        initial = plan([first, second], [task("files", tools=["propose_new_text_file"], produces=["first", "second"])])
+        prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
+            relative_path="first.md", content="Draft", content_basis="generated", source_observations=[]))
+        blocked = dict(action="blocked", tool="", goal_id="", text="The second document needs missing input")
+        result, model = self.run_model([initial, self.proposal_choice(goal_id="first"), prepared, blocked], budget=Budget(max_models=4))
+        self.assertEqual(len(result.reviews), 1, result.text)
+        self.assertEqual([goal["status"] for goal in result.plan["goals"]], ["awaiting_approval", "pending"])
+        self.assertEqual(result.plan["status"], "partial")
+        self.assertIn("second document", result.text)
+
+    def test_repeated_gathering_without_new_data_stops_the_worker(self):
+        result, model = self.run_model([self.proposal_loop_plan(), read_result,
+            self.proposal_choice("read_project_file", ""), read_result,
+            dict(action="stop", tasks=[], text="No new evidence")], budget=Budget(max_models=5))
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.tool_calls, 2)
+        self.assertFalse(result.reviews)
+
+    def test_single_worker_can_gather_evidence_and_prepare_a_proposal(self):
+        initial = self.proposal_loop_plan()
+        initial["goals"].insert(0, goal("evidence", "evidence", "notes.txt", True, ()))
+        initial["tasks"][0]["goal_ids"].append("evidence")
+        result, model = self.run_model([initial, read_result, self.proposal_choice(), self.grounded_proposal])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([goal["status"] for goal in result.plan["goals"]], ["satisfied_unverified", "awaiting_approval"])
+
+    def test_worker_can_choose_multiple_reads_before_preparing(self):
+        initial = self.proposal_loop_plan()
+        initial["goals"][0]["minimum_sources"] = 2
+        (self.folder / "other.txt").write_text("Supplementary source", encoding="utf-8")
+        other = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(relative_path="other.txt"))
+        def prepared(*args):
+            reply = self.grounded_proposal(*args)
+            references = args[-1]
+            identifiers = [record["source_observation"]["id"] for record in references if record["role"] == "tool"]
+            reply["source_observations"] = identifiers
+            reply["arguments"]["source_observations"] = identifiers
+            return reply
+        result, model = self.run_model([initial, read_result, self.proposal_choice("read_project_file", ""), other,
+            self.proposal_choice(), prepared])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual(result.tool_calls, 3)
+        self.assertEqual(len(result.plan["nodes"]), 1)
+
+    def test_proposal_worker_denial_does_not_continue_to_preparation(self):
+        gate = SimpleNamespace(cancelled=False, can_request=lambda *args: True,
+            authorise=Mock(return_value=False), progress=Mock())
+        result, model = self.run_model([self.proposal_loop_plan(), read_result],
+            policy=Policy(workspace_read=False, permission_gate=gate))
+        self.assertEqual(result.receipts[0].status, "denied")
+        self.assertEqual(result.model_calls, 2)
+        self.assertFalse(result.reviews)
+
+    def test_cancelled_selection_cannot_prepare_a_proposal(self):
+        gate = SimpleNamespace(cancelled=False, can_request=lambda *args: False, progress=Mock())
+        def cancel(*args):
+            gate.cancelled = True
+            return self.proposal_choice()
+        result, model = self.run_model([self.proposal_loop_plan(), read_result, cancel], policy=Policy(
+            workspace_read=False, project_read_roots=self.policy.project_read_roots, permission_gate=gate))
+        self.assertEqual(result.plan["status"], "cancelled")
+        self.assertEqual(result.tool_calls, 1)
+        self.assertFalse(result.reviews)
+
+    def test_input_gathering_does_not_request_fact_values_before_reading(self):
+        initial = plan([goal("evidence", "evidence", "notes.txt", True, ("reference",))],
+            [task("read", "tool", "read_project_file", produces=["evidence"])])
+        def read(stage, schema, *args):
+            self.assertEqual(schema["anyOf"][0]["properties"]["facts"]["maxItems"], 0)
+            return read_result()
+        result, model = self.run_model([initial, read])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual(result.tool_calls, 1)
+        self.assertIn("REF-735", result.text)
+
+    def test_project_creation_inside_a_worker_returns_to_the_host_scope_transition(self):
+        from web_app import Application
+        initial = plan([goal(sources=False, facts=())], [task("project_and_file", "tool", "request_new_project", produces=["report"])])
+        created = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(name="Worker project"))
+        continued = dict(tasks=[task("write", "tool", "propose_new_text_file", produces=["report"])], clarification="")
+        prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
+            relative_path="report.md", content="Ready", content_basis="generated", source_observations=[]))
+        model = ScriptedModel([initial, created, continued, prepared], delegate=True)
+        with patch.object(memory, "DEFAULT_PROJECTS_DIR", self.root / "worker-projects"):
+            application = Application(lambda: model)
+            application.change("scope", {"mode": "general", "project": None})
+            snapshot = application.start("Create a project and report.md", {})
+            job = application.jobs[snapshot["id"]]
+            try:
+                for effect in ("project_create", "project_read", "file_write"):
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline and job.snapshot()["pending"] is None:
+                        time.sleep(.01)
+                    pending = job.snapshot()["pending"]
+                    self.assertIsNotNone(pending, job.snapshot())
+                    self.assertEqual(pending["effect"], effect)
+                    job.decide(pending["id"], True)
+                job.worker.join(5)
+                self.assertFalse(job.worker.is_alive())
+                self.assertEqual(job.result["plan"]["scope_revisions"], 1)
+                project = next(item for item in memory.list_projects() if item["name"] == "Worker project")
+                self.assertEqual((Path(project["root_path"]) / "report.md").read_text(), "Ready")
+            finally:
+                job.cancel()
+                job.worker.join(5)
 
 
 if __name__ == "__main__":

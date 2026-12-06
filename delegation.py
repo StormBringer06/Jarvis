@@ -114,6 +114,7 @@ class Delegation:
         self.stopped = False
         self.failures = {}
         self.pending_answers = {}
+        self.pending_workers = {}
         self.state = dict(version=1, status="planning", goals=self.goals, nodes=self.nodes,
                           project_id=context.project.get("id") if context.project else None,
                           note="Plan interpretation and model outputs remain unverified. Approval is separate.")
@@ -211,6 +212,9 @@ class Delegation:
             "Use specialised workers and dependencies to make each task narrow. Delegate further only when useful. "
             "Choose roles from the profiles. Tool tasks name an exact registered tool; other tasks leave tool empty. "
             "tools is a permitted subset for further delegation; a tool task always includes its selected tool. "
+            "It also bounds the worker's internal tool loop. Include the scoped gathering and proposal tools "
+            "needed to finish its goals. A proposal worker can read inputs and prepare changes in one task; "
+            "separate gathering/composition nodes are optional. "
             "depends_on uses sibling task IDs. goal_ids contains ONLY exact IDs from the goals array. "
             "Intermediate gathering/extraction tasks use goal_ids=[]; their outputs flow through depends_on, "
             "not through root goal IDs. Never invent intermediate goals. Never form cycles. "
@@ -324,6 +328,7 @@ class Delegation:
                 continue
             visited.add(current["key"])
             selected.update(current["goal_ids"])
+            selected.update(current.get("worker_goal_ids", []))
             if current.get("owner") in by_key:
                 pending.append(by_key[current["owner"]])
             for sibling in self.nodes:
@@ -438,6 +443,131 @@ class Delegation:
         return output
 
     def work(self, node, inputs, allowed, *, answering=False):
+        if not answering and any(goal["kind"] == "proposal" for goal in self.required(node)):
+            return self.proposal_worker(node, inputs, allowed)
+        return self.worker_step(node, inputs, allowed, answering=answering)
+
+    def proposal_worker(self, node, inputs, allowed):
+        """A scoped tool loop; actual receipts, never prose, fulfil change goals."""
+        scope = set(node["tools"]) | ({node["tool"]} if node["tool"] else set())
+        if not scope.issubset(allowed):
+            raise ContractError("A worker cannot broaden its assigned scope", "missing_tool")
+        session = self.pending_workers.setdefault(node["key"], dict(inputs=inputs,
+            next_tool=node["tool"] or None, target=None, done=set(), feedback="", choices={}, operations={}))
+        if node["issue"]:
+            session["feedback"] = node["issue"]
+        goals = self.required(node)
+        while True:
+            self.cancelled()
+            pending = [goal for goal in goals if goal["id"] not in session["done"]]
+            if not pending:
+                return session["inputs"]
+            if all(goal["kind"] == "answer" for goal in pending):
+                answer = {**node, "kind": "reason", "tool": "", "specialist": "analyse",
+                    "goal_ids": [goal["id"] for goal in pending]}
+                session["inputs"] = self.worker_step(answer, session["inputs"], scope)
+                for goal in pending:
+                    goal["status"] = "satisfied_unverified"
+                    session["done"].add(goal["id"])
+                continue
+            tools = self.available(scope)
+            if session["next_tool"] is None:
+                if any(goal["kind"] == "proposal" for goal in pending) and not any(
+                        (tool.metadata or {}).get("delegation_outcome") == "proposal" for tool in tools):
+                    raise ContractError("This worker has no scoped proposal tool; the root must reallocate the remaining work.", "missing_tool")
+                schema = obj(dict(action=dict(type="string", enum=["tool", "delegate", "blocked"]),
+                    tool=dict(type="string", enum=["", *[tool.name for tool in tools]]),
+                    goal_id=dict(type="string", enum=["", *[goal["id"] for goal in pending]]), text=string(500)))
+                choice = self.call("worker_selection", schema,
+                    "Choose the next scoped tool needed to fulfil the remaining goals. You may gather inputs, "
+                    "calculate, inspect or prepare a proposal in any useful order. No fixed read sequence is required. "
+                    "Use goal_id for the proposal a producing tool will prepare; gathering tools leave it empty. "
+                    "Host-supplied file_scope metadata binds each tool's project/resource; do not ask the user "
+                    "to supply an already bound project path. A gathering tool's result is not a prerequisite "
+                    "for invoking it. An operation is not an approved write. Prose cannot fulfil a proposal. Delegate only if "
+                    "decomposition is useful; blocked explains a missing input or capability. Never broaden scope.\n"
+                    + json.dumps(dict(goals=pending, project=self.context.project, feedback=session["feedback"], tools=[dict(name=tool.name,
+                        description=tool.description[:240], file_scope=(tool.metadata or {}).get("file_scope"),
+                        outcome=(tool.metadata or {}).get("delegation_outcome")) for tool in tools]), default=str),
+                    self.task + "\nSubtask: " + node["objective"], self.references(session["inputs"]))
+                if choice["action"] == "blocked":
+                    raise ContractError(choice["text"] or "Worker needs missing inputs", "worker_blocked")
+                if choice["action"] == "delegate":
+                    output = self.expand(node, session["inputs"], scope)
+                    session["inputs"] = output
+                    session["done"].update(goal["id"] for goal in goals if goal["status"] != "pending")
+                    continue
+                if not choice["tool"]:
+                    raise ContractError("Select an actual scoped tool", "missing_tool")
+                session["next_tool"], session["target"] = choice["tool"], choice["goal_id"]
+            selected = next((tool for tool in tools if tool.name == session["next_tool"]), None)
+            if selected is None:
+                raise ContractError("Selected tool is outside this worker's scope", "missing_tool")
+            producer = (selected.metadata or {}).get("delegation_outcome") == "proposal"
+            proposals = [goal for goal in pending if goal["kind"] == "proposal"]
+            target = next((goal for goal in proposals if goal["id"] == session["target"]), None)
+            if producer and target is None:
+                if len(proposals) != 1:
+                    session["next_tool"] = None
+                    session["feedback"] = "Choose the pending proposal goal for the producing tool."
+                    continue
+                target = proposals[0]
+            if producer and needs_sources(target) and len(self.sources(session["inputs"])) < max(1, target["minimum_sources"]):
+                session["feedback"] = "Gather the missing actual source observations before constructing this proposal."
+                key = fingerprint([selected.name, target["id"], self.progress()])
+                session["choices"][key] = session["choices"].get(key, 0) + 1
+                session["next_tool"] = None
+                if session["choices"][key] >= 2:
+                    raise ContractError(session["feedback"], "missing_sources")
+                continue
+            view = {**node, "kind": "tool", "tool": selected.name,
+                "goal_ids": [target["id"]] if producer else [],
+                "worker_goal_ids": node["goal_ids"], "gathering": not producer, "issue": session["feedback"] or node["issue"]}
+            node["active_tool"], node["phase"] = selected.name, "preparing" if producer else "gathering"
+            self.publish()
+            try:
+                session["inputs"] = self.worker_step(view, session["inputs"], scope)
+            except ContractError as exc:
+                session["feedback"] = str(exc)
+                raise
+            if self.scope_transition is not None:
+                raise ScopeTransition()
+            receipt = self.receipts(session["inputs"])[-1]
+            if producer:
+                matching = [item for item in self.receipts(session["inputs"]) if item.artifact.get("kind") == "edit_proposal"
+                    and (not target["path"] or item.arguments.get("relative_path") == target["path"])]
+                if not matching:
+                    raise ContractError("This goal needs an actual proposal for its target path", "incompatible_goal_kind")
+                receipt = matching[-1]
+                target["status"] = "awaiting_approval"
+                session["done"].add(target["id"])
+                node.setdefault("goal_receipts", {}).setdefault(target["id"], []).append(receipt.call_id)
+                for key in ("fact_links", "declared_sources"):
+                    if key in view:
+                        node[key] = view[key]
+            else:
+                for goal in pending:
+                    if goal["kind"] != "evidence" or receipt.artifact.get("ok") is not True or receipt.artifact.get("kind") == "edit_proposal":
+                        continue
+                    if goal["path"] and receipt.arguments.get("relative_path") != goal["path"]:
+                        continue
+                    identifiers = [item.call_id for item in self.receipts(session["inputs"])
+                        if item.artifact.get("observation") and (goal["freshness"] == "any" or
+                        bool(item.artifact.get("retained_from")) == (goal["freshness"] == "historical"))]
+                    if needs_sources(goal) and len(identifiers) < max(1, goal["minimum_sources"]):
+                        continue
+                    self.validate_sources([goal], identifiers, session["inputs"])
+                    self.answers[goal["id"]] = receipt.content
+                    goal["status"] = "satisfied_unverified"
+                    session["done"].add(goal["id"])
+                    node.setdefault("goal_receipts", {})[goal["id"]] = [receipt.call_id]
+            key = fingerprint([selected.name, receipt.arguments, self.progress()])
+            session["operations"][key] = session["operations"].get(key, 0) + 1
+            if session["operations"][key] >= 2:
+                raise ContractError("The worker repeated an operation without new data or a fulfilled goal.", "no_progress")
+            session["next_tool"], session["target"], session["feedback"] = None, None, ""
+
+    def worker_step(self, node, inputs, allowed, *, answering=False):
         if not answering and node["key"] in self.pending_answers:
             return self.finish_answer(node)
         goals = self.required(node)
@@ -477,7 +607,7 @@ class Delegation:
         common["facts"] = sequence(fact_schema)
         if not labels:
             common["facts"]["maxItems"] = 0
-        if tool and goals and all(goal["kind"] == "answer" for goal in goals):
+        if tool and (tool.metadata or {}).get("delegation_outcome") != "proposal":
             common["facts"]["maxItems"] = 0
             instruction += ("\nThis call only constructs the tool request. Return facts=[] and no answer yet. "
                 "The host will return its actual result to this worker for answering; answer requirements apply then.")
@@ -504,7 +634,11 @@ class Delegation:
                      "source_observations": dict(type="array", items=string(), maxItems=0), "arguments": dict(type="null")})])
             if definitions:
                 schema["$defs"] = definitions
-            instruction += ("\nConstruct complete arguments for this exact tool; it does not gather missing inputs. "
+            instruction += ("\nConstruct complete arguments for this exact tool. This model call produces arguments only; "
+                "the tool's subsequent execution returns its actual result. Do not invent unknown argument values. "
+                "The tool's host binding already supplies any scope shown in its metadata. Do not ask for a bound "
+                "project path unless the argument schema actually requires an unknown path. A gathering tool's "
+                "own output is not a prerequisite for invoking it. "
                 "For result mode, text is empty: the actual tool receipt supplies the result. "
                 "Return any missing literal fact records alongside the arguments when their values are already in the supplied text or input evidence. "
                 "Existing fact records need not be repeated. Each new record needs its host-provided evidence_id; "
@@ -626,7 +760,7 @@ class Delegation:
 
     def repair(self, node, inputs, allowed):
         allowed = set(node["tools"]) | ({node["tool"]} if node["tool"] else set())
-        structural = node.get("issue_code") in {"missing_sources", "incompatible_goal_kind", "missing_tool"}
+        structural = node.get("issue_code") in {"missing_sources", "incompatible_goal_kind", "missing_tool", "no_progress"}
         actions = ["replace", "clarify", "stop"] if structural or node.get("repeated_failures", 0) >= 2 else ["retry", "replace", "clarify", "stop"]
         schema = obj(dict(action=dict(type="string", enum=actions),
             tasks=sequence(task_schema(list(allowed), node["goal_ids"]), 12), text=string(500)))
@@ -690,7 +824,10 @@ class Delegation:
                             node["issue_code"] = exc.code
                             node["repairs"] = node.get("repairs", 0) + 1
                             self.record_failure(node, exc)
-                            repair_inputs = self.pending_answers[node["key"]][1] if node["key"] in self.pending_answers else inputs
+                            if self.context.budget.models >= self.context.budget.max_models:
+                                raise
+                            repair_inputs = (self.pending_workers[node["key"]]["inputs"] if node["key"] in self.pending_workers else
+                                self.pending_answers[node["key"]][1] if node["key"] in self.pending_answers else inputs)
                             output = self.repair(node, repair_inputs, allowed)
                             if output is not None:
                                 break
@@ -699,6 +836,7 @@ class Delegation:
                         for receipt in self.receipts(output) if receipt.call_id not in inputs.receipts) else "done"
                     self.outputs[node["key"]] = output
                     self.pending_answers.pop(node["key"], None)
+                    self.pending_workers.pop(node["key"], None)
                     combined = combined.plus(output)
                     for goal in self.required(node):
                         # Only successful descendants may satisfy a parent; their

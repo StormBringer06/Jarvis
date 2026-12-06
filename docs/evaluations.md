@@ -147,3 +147,7 @@ source snapshot; it supplies code, never the personal database or workspace.
 Both sets of source hashes are retained. Trials run serially and their order
 reverses on alternate repetitions. Temporary fixture databases remain isolated
 from both source trees. Raw reports stay in ignored `data/evaluations/`.
+New paired runs also fix `PYTHONHASHSEED` to the fixture seed in both child
+processes, controlling otherwise incidental set ordering in tool catalogues.
+Reports include the memory implementation hash and counts of internal worker
+tool calls; earlier reports without these fields retain their original method.

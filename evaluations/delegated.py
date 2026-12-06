@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -45,7 +46,7 @@ def run(args):
     installed = next((model for model in ollama.list().models if model.model == "qwen3:4b"), None)
     if installed is None:
         raise SystemExit("qwen3:4b is not installed; no model was downloaded")
-    sources = ("delegation.py", "local_model.py", "coordinator.py", "capabilities.py", "records.py",
+    sources = ("delegation.py", "local_model.py", "coordinator.py", "capabilities.py", "records.py", "memory.py",
         "evaluations/delegated.py", "evaluations/suite.py")
     report = dict(started_at=datetime.now(timezone.utc).isoformat(), seed=args.seed,
         model=dict(name=installed.model, digest=installed.digest),
@@ -58,7 +59,7 @@ def run(args):
             model_limits={name: PROFILES[name][2] for name in args.profiles},
             direct_model_limits={name: 6 if PROFILES[name][0] in {"auto", "instant", "delegate"}
                 else PROFILES[name][2] for name in args.profiles},
-            history_turns=0, manual_shortlist=[], fixture_layout="opaque_sequence"), results=[])
+            history_turns=0, manual_shortlist=[], fixture_layout="opaque_sequence", python_hash_seed=args.seed), results=[])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     def save():
         report["summary"] = aggregate(report["results"])
@@ -78,7 +79,8 @@ def run(args):
                         "--fixture-root", str(Path(directory) / f"sample-{len(report['results']):04d}")]
                     started = time.monotonic()
                     try:
-                        completed = subprocess.run(command, cwd=root, capture_output=True, timeout=args.timeout)
+                        completed = subprocess.run(command, cwd=root, capture_output=True, timeout=args.timeout,
+                            env={**os.environ, "PYTHONHASHSEED": str(args.seed)})
                         events = parse_events(completed.stdout)
                         result = next((event["result"] for event in reversed(events) if event["kind"] == "result"), None)
                         if completed.returncode or result is None:

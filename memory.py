@@ -404,7 +404,8 @@ def session_task_plans(session_id):
                 if goal["status"] != "awaiting_approval" or not has_edits:
                     continue
                 identifiers = {proposal_ids[identifier] for node in plan.get("nodes", []) if goal["id"] in node.get("goal_ids", node.get("produces", []))
-                               for identifier in node["receipt_ids"] if identifier in proposal_ids}
+                               for identifier in node.get("goal_receipts", {}).get(goal["id"],
+                                   [] if "goal_receipts" in node else node["receipt_ids"]) if identifier in proposal_ids}
                 states = [row[0] if row else "missing" for identifier in identifiers for row in [conn.execute(
                     "SELECT state FROM edit_proposals WHERE id=? AND session_id IS ? AND project_id IS ?",
                     (identifier, session_id, plan.get("project_id", project_id))).fetchone()]]

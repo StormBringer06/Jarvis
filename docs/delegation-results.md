@@ -287,6 +287,62 @@ Literal checks and valid source declarations remain weaker than semantic truth.
 The final full offline suite passed 417 tests, including eleven additional
 regressions. Git whitespace checks also passed.
 
+## Scoped proposal tool loops
+
+Diagnostic reproductions on `b17cb7f` found more than one failure mode. A report
+worker supplied unsupported literal facts before reading its source; a
+spreadsheet worker declared the project path missing despite a bound tool, and
+then treated the reader's own output as a prerequisite for calling it. The
+existing reader/proposal allocation restriction was another architectural limit,
+not a complete explanation of all remaining failures.
+
+The revised runtime gives proposal-producing workers a bounded internal tool
+loop. It separates choosing a scoped tool from constructing its arguments,
+retains actual data across retries, and validates matching proposal receipts at
+completion. Gathering calls return no guessed fact records before execution.
+Each goal links to its own proposal receipts for independent approval tracking.
+
+`proposal-worker-comparison.json` compared the revised runtime with `b17cb7f`
+using twelve total model calls, twenty tool calls, the same local model/digest,
+fixture seed, context/output limits and a 120-second deadline. One previous/
+current pair ran serially per case, previous first. Both processes also used the
+same fixed Python hash seed to control incidental set ordering. Source hashes
+include the memory implementation. These are reused development fixtures,
+not held-out accuracy estimates.
+
+| Case | Previous outcome / calls / seconds | Scoped loop / calls / seconds |
+| --- | --- | --- |
+| Source-based report | Passed / 4 / 37.187 | Passed / 4 / 26.172 |
+| Spreadsheet edit | Failed / 12 / 82.078 | Failed / 12 / 64.422 |
+| File inspection | Passed / 4 / 16.406 | Passed / 6 / 28.063 |
+| Supplied-text report | Passed / 3 / 23.734 | Passed / 3 / 24.735 |
+
+Both versions passed 3/4 with no timeouts. Medians were 30.460 seconds previously
+and 27.117 with the changes. This cohort does not show an accuracy improvement;
+the spreadsheet failure remains, and file inspection used more calls. The
+supplied-text report still required no source read.
+
+After this cohort, a wording clean-up clarified that argument generation only
+constructs inputs, while actual tool execution returns the data. A retained-code
+probe (`proposal-worker-probe.json`) injected one accepted worker allocation and
+used the real local model for arguments, internal choices, recovery and further
+decomposition. The normal permission and approved-byte oracle remained in force.
+It passed the report case using eight model calls and four tool calls, expanding
+to four nodes after a contract failure. One worker executed two internal tool
+steps. This verifies an exercised tool-loop/recovery path, not reliable root
+planning or a clean single-worker success. Its recorded runtime hash identifies
+the final wording change; injected planning/checking is excluded from its call
+count and must not be compared directly with the paired end-to-end trials.
+
+Offline checks cover several reads, producing directly from supplied inputs,
+preserved data on preparation retries, scope escapes, independent approvals for
+several outputs, partial prepared goals, cancellation, denial, source/path
+contracts, unchanged-read loops, project-scope transitions and real UI approval
+waiters. The shared call/node/tool limits and separate human write approval
+remain in force. These safeguards do not establish semantic correctness.
+The retained full offline suite passed 434 tests, including seventeen additional
+regressions. Git whitespace checks also passed.
+
 ## Interpretation and limits
 
 The task tree gives the model narrower jobs and gives the host explicit state,

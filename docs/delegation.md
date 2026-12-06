@@ -28,7 +28,7 @@ flowchart TD
     Checks -->|Tool request| Registry[Existing permission-controlled registry]
     Registry <-->|Approval requests| Human[Human permission pop-ups]
     Registry --> Receipts[Actual operation receipts]
-    Receipts -->|Answer goals: finish from the actual result| Worker
+    Receipts -->|Continue scoped work until actual completion| Worker
     Receipts --> State
     Checks -->|Quoted facts or unverified answer| State
     State -->|Unfinished goals| Recovery[Root recovery with fixed goals]
@@ -128,8 +128,8 @@ the root's existing authority while retaining the goals and successful evidence.
 Neither path restores a denied grant or resets usage.
 
 Recovery distinguishes structural allocation errors from correctable worker
-arguments. Readers cannot fulfil proposal goals, and reasoning cannot fulfil
-evidence/proposal goals. A tool-backed answer worker may execute its selected
+arguments. A read alone cannot fulfil a proposal goal, and prose cannot stand
+in for execution evidence or an actual proposal. A tool-backed answer worker may execute its selected
 registered tool and then generate an answer from the actual result, without
 requiring the planner to create separate reading and answering nodes. These
 checks use registered tool metadata and typed goal contracts before generation
@@ -152,6 +152,33 @@ generation share the existing budgets; denied/failed operations and cancellation
 cannot become completed answers. This task-local cache is not crash recovery or
 a permission grant. Proposals still require their own proposal goal and separate
 host review/approval; a pending proposal cannot stand in for an applied write.
+
+Proposal-producing workers have a scoped internal tool loop as well. Their
+assigned tools bound the whole loop, including any further delegation. They can
+choose several information-gathering or computation steps, then prepare a
+proposal without asking the planner to create separate nodes. A producing tool
+can still run immediately when its inputs are already supplied. There is no
+mandatory read, read count, extraction stage or request-phrase gate.
+
+Each internal choice selects a registered tool; a separate typed call constructs
+its arguments. Input-gathering calls return arguments and no invented fact
+records before execution. Tool metadata supplies bound scope; a reader's own
+output is not a prerequisite for calling it. Actual returned data is retained
+across preparation retries. Repeating an unchanged operation triggers a
+no-progress failure, and every step consumes the original shared budgets.
+
+For each change goal, the host requires an actual proposal for its scoped target
+and validates the existing source, freshness, literal-value and path contracts
+before preparation. The plan records which receipt fulfils each goal, so approving
+one output cannot mark another output as written. A worker may retain a prepared
+goal while another remains blocked. Human approval and byte-checked application
+stay outside the model's tool loop. Project creation inside a worker returns to
+the trusted root scope transition; it does not grant the child new tools.
+
+If a worker can read but has no permitted producing tool, it can return its
+actual gathered evidence to root recovery. The root may allocate another worker
+from its existing authority; the child cannot widen its own scope. Blocked
+workers and failed validation remain possible with the same weak model.
 
 Workers receive only their branch's root requirements, including the requirements
 of downstream consumers and the containing delegated task. Fact labels from

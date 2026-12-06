@@ -135,6 +135,26 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("original", result["text"])
         self.assertEqual((result["model_calls"], result["tool_calls"]), (4, 1))
 
+    def test_single_proposal_worker_uses_separate_read_and_write_approvals(self):
+        from test_delegation import ScriptedModel, plan, goal, task, read_result, source_id
+        initial = plan([goal(facts=())], [task("report", "tool", "read_project_file",
+            tools=["propose_new_text_file"], produces=["report"])])
+        selection = dict(action="tool", tool="propose_new_text_file", goal_id="report", text="")
+        def prepare(stage, schema, instruction, request, references):
+            identifier = source_id(references)
+            return dict(status="result", text="", facts=[], source_observations=[identifier], arguments=dict(
+                relative_path="report.md", content="Report based on original", content_basis="source_based", source_observations=[identifier]))
+        self.app.model_factory = lambda: ScriptedModel([initial, read_result, selection, prepare])
+        self.project()
+        job = self.start("Read notes.txt and prepare report.md", {"effort": "delegate"})
+        read = self.pending(job, "project_read")
+        job.decide(read["id"], True)
+        write = self.pending(job, "file_write")
+        self.assertFalse((self.root / "report.md").exists())
+        job.decide(write["id"], True)
+        self.assertEqual(self.finish(job)["result"]["plan"]["status"], "finished_unverified")
+        self.assertEqual((self.root / "report.md").read_text(), "Report based on original")
+
     def script_table(self):
         self.model.invoke.side_effect = [
             AIMessage(content="", tool_calls=[dict(name="list_spreadsheets", args={}, id="discover")]),

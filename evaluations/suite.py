@@ -326,6 +326,8 @@ def run_case(case, profile, repetition, seed, root, model=None, *, configure_fix
             argument_checks=observed.trace, diagnostics=diagnostics,
             statuses=[r.status for r in fixture.results], decisions=fixture.decisions, transport_errors=observed.transport_errors,
             plans=[dict(status=r.plan.get("status"), nodes=len(r.plan.get("nodes", [])),
+                max_worker_tool_calls=max((len(node["receipt_ids"]) for node in r.plan.get("nodes", [])), default=0),
+                goal_check=r.plan.get("goal_check", {}).get("decision"),
                 planning_issue=r.plan.get("planning_issue"),
                 issues=[dict(kind=node["kind"], specialist=node["specialist"], tool=node["tool"], code=node.get("issue_code"))
                     for node in r.plan.get("nodes", []) if node.get("issue")],

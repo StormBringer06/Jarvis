@@ -47,6 +47,11 @@ result inside the same logical task. The host checks completion after gathering
 the inputs, rather than requiring separate planner-created read/answer nodes.
 Successful tool results survive answer retries; execution alone cannot satisfy
 an answer goal. Scope, budgets, evidence checks and write approval still apply.
+Proposal-producing workers likewise own a bounded internal tool loop. They can
+gather inputs, inspect state or calculate before choosing a scoped producing
+tool. Completion requires actual matching proposal receipts, not a successful
+read or a model declaration. Partial proposals retain independent approval
+states; no worker can apply them or broaden its tool scope.
 
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.
