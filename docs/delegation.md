@@ -15,7 +15,11 @@ flowchart TD
     Request[Request and selected scope] --> Decision[Existing semantic action decision]
     Decision -->|Simple| Direct[Direct answer or existing tool loop]
     Decision -->|Delegate| Planner[Planner: deliverables and dependencies]
-    Planner --> State[Host-owned task tree and goal state]
+    Planner --> GoalCheck[Check requested outcomes: unverified model judgement]
+    GoalCheck -->|Accept| State[Host-owned task tree and goal state]
+    GoalCheck -->|Revise goals and discard old tasks| Replan[Fresh tasks against corrected fixed goals]
+    Replan --> State
+    GoalCheck -->|Genuine ambiguity| Question[Ask the user before execution]
     State --> Scheduler[Dependency scheduler]
     Scheduler --> Worker[Scoped specialist worker]
     Worker -->|Further decomposition| Child[Child planner within parent scope]
@@ -41,8 +45,27 @@ host scheduler rather than a fixed LangGraph pipeline for each business task.
 
 A root plan declares deliverables, optional scoped relative paths, source
 requirements, source freshness and labels for requested literal facts. Accepted
-root goals cannot be dropped or weakened by a child or repair. The initial plan
-is still a model interpretation of the request, and can be wrong or incomplete.
+root goals cannot be dropped or weakened by a child or repair. Before they freeze,
+a separate local structured call checks the proposed deliverables against the
+original request and relevant scoped conversation. It distinguishes answering,
+gathering evidence and preparing changes, and can accept the draft, replace the
+complete goal set or request clarification. A revision discards the old tasks
+and generates a fresh plan against the corrected fixed goals. The check also
+reviews a planner's proposed clarification, which need not represent genuine
+ambiguity. It has no execution or approval authority.
+
+This check judges outcomes rather than prescribing a sequence of tools. It uses
+LLM interpretation, not request phrases. Both the planner and checker can still
+misunderstand intent; agreement between calls is not independent verification.
+The saved plan records the check's decision, brief note, proposed goals and an
+explicit unverified marker. It contains no private reasoning. Relative paths,
+distinct goal IDs and every normal execution/permission contract still apply.
+
+Accepted outcomes cost one additional model call; revised outcomes also need a
+fresh task-planning call. These consume the same shared budget, including when a
+caller sets a smaller limit. The step runs only on entry to delegated planning,
+not for Instant/direct requests or every child/recovery plan. Later repairs
+retain the accepted root goals.
 
 Tasks declare sibling dependencies, a specialist role and either a registered
 tool, a reasoning job or further delegation. `goal_ids` refers only to root goal

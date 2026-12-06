@@ -37,6 +37,11 @@ reject unsuitable allocations before dispatch, and recovery distinguishes
 argument corrections from replacement tasks. Repeated failures without actual
 progress stop bounded work while preserving completed answers and unfinished
 goals; model judgements remain unverified.
+Before delegated goals become fixed, a focused local model call checks the
+requested outcomes. It can accept, correct the complete goal set and replan,
+or clarify genuine ambiguity. It cannot execute tools or approve changes, and
+its judgement remains fallible. The extra calls share the existing budget;
+Instant and other direct requests do not incur this step.
 
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.

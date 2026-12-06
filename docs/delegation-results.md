@@ -207,6 +207,41 @@ These results support retaining the host safeguards and show a narrow report
 gain. They do not establish reliable planning, general spreadsheet competence,
 or an improvement in automatic delegation selection.
 
+## Outcome-checking follow-up
+
+`goal-check-comparison.json` compared outcome checking against a snapshot of
+commit `177e86f`. Both versions used explicit delegated planning, twelve total
+model calls, twenty tool calls, the same installed model/digest and fixture seed,
+and a 120-second deadline. The checker and any fresh plan consumed this shared
+allowance. One previous/current pair ran serially per case, previous first;
+both source-hash sets were recorded. These reused development fixtures, ordering
+and generation variability limit the conclusions.
+
+| Case | Previous outcome / calls / seconds | With outcome check / calls / seconds |
+| --- | --- | --- |
+| File inspection | Failed / 5 / 33.703 | Failed / 6 / 26.218 |
+| Spreadsheet edit | Failed / 12 / 90.859 | Passed / 12 / 64.891 |
+| Source-based report | Passed / 3 / 21.985 | Passed / 6 / 39.296 |
+| Supplied-text report | Passed / 2 / 14.563 | Passed / 3 / 16.094 |
+
+The checked runtime passed 3/4 against 2/4, with no timeouts on either version.
+Median duration increased from 27.844 to 32.757 seconds. The spreadsheet oracle
+checked actual approved workbook changes. Both report oracles still passed;
+the supplied-text case used only its proposal tool, preserving the route without
+an arbitrary read. File inspection remained unsuccessful. These results are a
+narrow gain with additional overhead, not proof of reliable intent checking or
+general accuracy.
+
+Offline integration tests exercise acceptance, correction and fresh task planning,
+clarification before execution, resolving an unnecessary planner question,
+invalid corrected paths, malformed checker output, shared-budget exhaustion,
+actual approved bytes and bypassing the step in Instant mode. Existing execution
+fixtures stub acceptance to isolate their previous recovery guarantees; the new
+tests invoke the real host checking step with scripted model judgements. Such
+tests establish enforcement and flow, not the correctness of model judgement.
+The full offline suite passed 406 tests, including eight new outcome-checking
+tests. Git whitespace checks also passed.
+
 ## Interpretation and limits
 
 The task tree gives the model narrower jobs and gives the host explicit state,

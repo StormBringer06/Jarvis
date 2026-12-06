@@ -259,6 +259,46 @@ class Delegation:
                 done.add(task["id"])
                 pending.remove(task)
 
+    def check_goals(self, proposal, allowed):
+        """Review requested outcomes before freezing them; never approve execution."""
+        empty = dict(type="array", items=GOAL_SCHEMA, maxItems=0)
+        common = dict(note=string(500))
+        schema = dict(anyOf=[
+            obj(dict(**common, decision=dict(const="accept"), goals=empty, question=dict(const=""))),
+            obj(dict(**common, decision=dict(const="revise"),
+                goals={**sequence(GOAL_SCHEMA, 12), "minItems": 1}, question=dict(const=""))),
+            obj(dict(**common, decision=dict(const="clarify"), goals=empty,
+                question=dict(type="string", minLength=1, maxLength=500)))])
+        references = [dict(role="proposed_outcomes", content=json.dumps(dict(
+            goals=proposal["goals"], question=proposal["clarification"])))]
+        for turn in self.context.conversation:
+            references.append(dict(role="earlier_conversation", content=json.dumps(
+                {key: turn.get(key) for key in ("task", "result", "status")}, default=str)))
+        result = self.call("goal_check", schema,
+            "Check ONLY whether the proposed deliverables capture the user's intended outcomes. "
+            "The original request and relevant conversation define intent; the proposed outcomes are fallible. "
+            "Do not plan tasks, execute tools, answer the request, or approve anything. "
+            "Distinguish an answer, actual evidence gathering, and preparing a file/workbook change for separate approval. "
+            "A request to change an artefact needs a proposal goal, not merely an explanation of how to change it. "
+            "Keep every independently requested outcome; remove invented requirements or outputs. "
+            "Do not turn supplied text or creative content into an external-source requirement. "
+            "Literal required_facts are exact values to preserve from supplied/observed evidence, not every general-knowledge claim. "
+            "Freshness alone need not require a source. Use a relative scoped path for a known artefact. "
+            "Accept only a complete suitable set, returning goals=[] and question empty. "
+            "Revise by returning the complete corrected goal set; it replaces the draft before goals freeze. "
+            "Clarify only a genuine ambiguity that the request/conversation and available tools cannot resolve. "
+            "Permission requests, unread files and routine tool choices are not reasons to ask the user to restate the task. "
+            "A proposed question is not evidence of ambiguity. If its answer is already available, revise instead. "
+            "The note is a short mismatch summary, never private reasoning. This judgement remains unverified.\n"
+            + json.dumps(dict(project=self.context.project, tools=[dict(name=tool.name,
+                description=tool.description[:160], outcome=(tool.metadata or {}).get("delegation_outcome"))
+                for tool in self.available(allowed)]), default=str), self.task, references)
+        self.state["goal_check"] = dict(decision=result["decision"], note=result["note"],
+            proposed_goals=deepcopy(proposal["goals"]), unverified=True)
+        self.publish()
+        return (result["goals"] if result["decision"] == "revise" else proposal["goals"],
+                result["question"], result["decision"] == "revise")
+
     def add_nodes(self, tasks, parent, allowed, produces, owner=None):
         self.validate_tasks(tasks, allowed, produces)
         result = []
@@ -669,19 +709,27 @@ class Delegation:
                     plan = self.plan(self.task + ("\nCorrect this plan validation problem: " + feedback +
                         "\nRejected plan (untrusted proposed state): " + json.dumps(previous) if feedback else ""), allowed, inputs, ids)
                     previous = plan
-                    if plan["clarification"]:
-                        break
                     if ids is None:
-                        proposed_ids = [goal["id"] for goal in plan["goals"]]
+                        checked, question, revised = self.check_goals(plan, allowed)
+                        if question:
+                            plan["clarification"] = question
+                            break
+                        plan["clarification"] = ""
+                        proposed_ids = [goal["id"] for goal in checked]
                         if not proposed_ids or len(set(proposed_ids)) != len(proposed_ids):
                             raise ContractError("A plan needs distinct deliverables")
-                        for goal in plan["goals"]:
+                        for goal in checked:
                             path = goal["path"]
                             if path and (PureWindowsPath(path).drive or PureWindowsPath(path).root or PurePosixPath(path).is_absolute()
                                          or ".." in PureWindowsPath(path).parts):
                                 raise ContractError("Deliverable paths must stay relative to the registered scope")
                         ids = proposed_ids
-                        self.goals.extend({**goal, "status": "pending"} for goal in plan["goals"])
+                        self.goals.extend({**goal, "status": "pending"} for goal in checked)
+                        if revised:
+                            feedback = "Outcome checking corrected the root deliverables. Discard the old tasks and plan against the fixed goals."
+                            continue
+                    if plan["clarification"]:
+                        break
                     if not plan["tasks"]:
                         raise ContractError("Unfinished deliverables need executable tasks")
                     self.validate_tasks(plan["tasks"], allowed, ids)
