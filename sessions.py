@@ -2,7 +2,7 @@
 import shlex
 import argparse
 
-from capabilities import Budget, Policy
+from capabilities import Budget, Policy, DEFAULT_COMPLEX_MODEL_CALLS
 from records import TaskResult
 from coordinator import run_task, CAPABILITIES
 from memory import (create_session, get_session, get_project, list_projects, register_project,
@@ -79,7 +79,7 @@ class ChatSession:
             raise ValueError("Selected project no longer exists; choose /general or another project")
         projects = [{**item, "resources": list_project_resources(item["id"])} for item in list_projects()]
         budget = options.pop("budget", None)
-        budget = budget if budget is not None else Budget()
+        budget = budget if budget is not None else Budget(max_delegated_models=DEFAULT_COMPLEX_MODEL_CALLS)
         diagnostics = []
         policy.report_progress("thinking", "Selecting the context for your request")
         project, error = resolve_chat_project(task, projects, session["selection_mode"], explicit,

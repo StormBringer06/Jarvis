@@ -1,5 +1,6 @@
 """Temporary single-user, loopback-only chat UI with task-bound host approvals."""
 from dataclasses import asdict
+from copy import deepcopy
 import argparse
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
@@ -44,6 +45,7 @@ class Job:
         self.decisions = {}
         self.events = []
         self.activity = []
+        self.plan = None
         self.root = None
         self.project_id = None
         self.project = None
@@ -57,6 +59,10 @@ class Job:
                 return
             self.activity.append(dict(stage=stage, message=str(message)[:240]))
             self.activity = self.activity[-80:]
+
+    def set_plan(self, plan):
+        with self.condition:
+            self.plan = deepcopy(plan)
 
     def bind(self, project):
         if self.bound:
@@ -206,7 +212,7 @@ class Job:
             return dict(id=self.id, session_id=self.session_id, status=self.status,
                         cancelled=self.cancelled, pending={key: value for key, value in self.pending.items()
                             if key != "approved"} if self.pending and "approved" not in self.pending else None,
-                        events=list(self.events), activity=list(self.activity), result=self.result)
+                        events=list(self.events), activity=list(self.activity), plan=deepcopy(self.plan), result=self.result)
 
 
 class Application:
@@ -268,9 +274,10 @@ class Application:
             diagnostics = {}
             for event in memory.session_model_events(self.session_id):
                 diagnostics.setdefault(event["run_id"], []).append(event)
+            plans = memory.session_task_plans(self.session_id)
             return dict(closing=self.closing, session=session, sessions=memory.list_sessions(), projects=memory.list_projects(),
                         active_project=project,
-                        history=[{**dict(row), "result": display_text(row["result"]), "files": files.get(row["id"], []), "diagnostics": diagnostics.get(row["id"], [])} for row in reversed(rows)],
+                        history=[{**dict(row), "result": display_text(row["result"]), "files": files.get(row["id"], []), "diagnostics": diagnostics.get(row["id"], []), "plan": plans.get(row["id"])} for row in reversed(rows)],
                         active_job=self.active.id if self.active else None)
 
     def start(self, task, options, expected_scope=None):
@@ -401,7 +408,9 @@ class Application:
             with job.condition:
                 job.result = dict(text="\n\n".join(texts), status=result.status, verification=result.verification,
                                   tool_calls=inference_result.tool_calls, model_calls=inference_result.model_calls,
-                                  diagnostics=[asdict(event) for event in inference_result.diagnostics])
+                                  diagnostics=[asdict(event) for event in inference_result.diagnostics],
+                                  plan=memory.session_task_plans(job.session_id).get(inference_result.run_id))
+                job.plan = job.result["plan"]
                 job.status = "cancelled" if job.cancelled else "completed"
         except Exception as exc:
             job.progress("failed", "The task could not finish")

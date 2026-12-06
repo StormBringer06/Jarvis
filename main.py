@@ -3,7 +3,7 @@ import argparse
 
 from local_model import LocalAgentModel
 
-from capabilities import Budget, Policy
+from capabilities import Budget, Policy, DEFAULT_COMPLEX_MODEL_CALLS
 from records import TaskResult
 from coordinator import CAPABILITIES, run_task
 from memory import (init_database, list_projects, register_project, list_sessions, save_run,
@@ -120,7 +120,7 @@ def cli():
     if error:
         parser.error(error)
     model = LocalAgentModel(model=args.model)
-    budget = Budget()
+    budget = Budget(max_delegated_models=DEFAULT_COMPLEX_MODEL_CALLS)
     diagnostics = []
     if not chatting:
         projects = [{**p, "resources": list_project_resources(p["id"])} for p in list_projects()]

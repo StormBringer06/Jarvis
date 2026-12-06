@@ -46,6 +46,9 @@ flowchart TB
     Context <--> Adapter
 
     Coordinator <--> Adapter[Semantic action selection and typed arguments]
+    Adapter -->|Complex task| Delegation[Adaptive planner and scoped specialist task tree]
+    Delegation <--> TaskState[Persistent goals, dependencies and evidence links]
+    Delegation --> Registry
     Adapter <--> Ollama[Ollama: local Qwen3 4B]
 
     Coordinator --> Registry[Tool registry]
@@ -92,10 +95,13 @@ approval and rollback operations over the same edit lifecycle.
 | `file_results.py` | Saved-result buttons and scoped, byte-checked Windows file/folder opening. |
 | `web_tools.py`, `mcp_adapter.py` | Restricted public-page retrieval and the reviewed local Git MCP profile. |
 | `memory.py` | SQLite projects, sessions, run records and tool events. |
+| `delegation.py` | Adaptive plans, nested scoped specialist workers, task contracts and shared recovery. |
 
 See [the architecture audit](docs/architecture-review.md),
 [the architecture guide](docs/architecture.md) and
 [semantic tool selection](docs/semantic-agent.md) for execution details.
+Complex tasks can use [adaptive specialist delegation](docs/delegation.md), with
+live plans and the same permission pop-ups and separate write approval.
 
 ## Installation
 

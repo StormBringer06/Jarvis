@@ -1,0 +1,142 @@
+# Adaptive delegation evaluation — 6 December 2026
+
+Jarvis now supports recursive, scoped specialist task trees using the installed
+local model. The host boundaries are regression-tested. Live tests show that
+decomposition can help particular report tasks, but do not establish reliable
+general-purpose performance or consistently correct planning.
+
+## Method
+
+The executable harness is `python -m evaluations.delegated`. All inference used
+the installed `qwen3:4b`, digest
+`359d7dd4bcdab3d86b87d73ac27966f4dbb9f5efdfcc75d34a8764a09474fae7`.
+No paid API or additional model was used. Tests used temporary project folders
+and databases, not personal files or the project registry.
+
+Baseline profiles disable delegation; planned profiles enter it explicitly.
+Adaptive profiles let the ordinary action selector choose. Each comparison uses
+the same call ceiling, twenty-tool-call limit, 12,288-token context and
+4,096-token maximum output. Each trial has a 120-second wall-clock deadline;
+timeouts count as failures and their recorded durations are censored. Two
+repetitions use seeded fixture facts, with profile order reversed on the second
+repetition. Workers run serially. Run reports retain source hashes and the model
+digest in ignored `data/evaluations/` files.
+
+Report checks require actual approved output bytes with the fixture's exact
+owner/reference values. Source-based reports also require real declared source
+observations; two-source reports require both owners/codes and separate source
+observations. Merely creating a file or declaring success does not pass. The
+supplied-text case checks that a report can use facts inline without reading an
+arbitrary file. These are narrow synthetic checks, not semantic truth scoring.
+
+## Development trials
+
+These successive cohorts used changing implementations and reused the same
+small corpus. They are development evidence, not independent held-out estimates.
+The filename `delegated-final.json` identifies one intermediate cohort, not the
+final retained implementation.
+
+| Report | Profile | Passes | Timeouts | Median seconds |
+| --- | --- | ---: | ---: | ---: |
+| `delegated-initial.json` | Baseline, six calls | 0/2 | 1 | 75.391 |
+| `delegated-initial.json` | Planned, six calls | 0/2 | 0 | 85.305 |
+| `delegated-goal-protocol.json` | Planned, six calls | 1/2 | 0 | 29.640 |
+| `delegated-source-contracts.json` | Planned, six calls | 1/2 | 0 | 23.344 |
+| `delegated-comparison.json` | Baseline, twelve calls | 1/4 | 3 | 120.032 |
+| `delegated-comparison.json` | Planned, twelve calls | 1/4 | 0 | 38.376 |
+| `delegated-final.json` | Baseline, twelve calls | 1/6 | 3 | 114.374 |
+| `delegated-final.json` | Planned, twelve calls | 3/6 | 0 | 50.906 |
+| `delegated-evidence-ids.json` | Planned, twelve calls | 2/6 | 2 | 100.664 |
+
+The first planner invented intermediate goal IDs. The protocol now distinguishes
+root deliverables from intermediate dependency outputs, and freezes valid root
+goals during plan repair. Actual Ollama calls also exposed invalid empty enums
+in empty tool scopes; these now use zero-length array constraints. Result mode
+requires typed tool arguments, while blocked/delegating control modes cannot
+masquerade as executable results.
+
+In the twelve-trial intermediate comparison, planned single-source reports passed
+2/2 against baseline 0/2, and planned two-source reports passed 1/2 against
+baseline 0/2. Supplied-text reports passed planned 0/2 against baseline 1/2.
+That is evidence of a narrow gain and a real regression, not universal progress.
+
+The next fact interface used host-provided evidence IDs and derived literal
+quotes instead of asking workers to transcribe both IDs and quotations. That
+cohort still failed. Investigation also found a host bug: a current-freshness
+preference incorrectly required an external source even when the goal needed
+none. The condition is corrected and covered by a supplied-facts regression
+test. Freshness now constrains sources that are actually required or declared.
+
+## Retained implementation
+
+The corrected, retained runtime was exercised again in
+`delegated-retained.json`, with twelve calls and two repetitions per report case.
+
+| Case | Passes | Timeouts |
+| --- | ---: | ---: |
+| Supplied-text report | 1/2 | 0 |
+| Single-source report | 1/2 | 0 |
+| Two-source report | 1/2 | 1 |
+| Total | 3/6 | 1 |
+
+The median was 57.875 seconds. Successful trials used two, six and six model
+calls respectively. The supplied-text success used only the proposal tool and
+no source read. Its other repetition failed plan dependency validation. The
+single-source failure exhausted its call allowance before dispatching a read.
+The second two-source trial exceeded the deadline. Failed plans did not become
+successful writes merely because their goals had been declared.
+
+These final runs were sequential follow-up checks, not a fresh paired baseline
+comparison. The earlier twelve-call baseline achieved 1/6 on the same small
+corpus, while the retained planner achieved 3/6. That is encouraging narrow
+evidence, with substantial remaining failure rates; it does not demonstrate a
+statistically reliable gain or establish adaptive routing quality.
+
+An initial adaptive-routing smoke test (`delegated-adaptive.json`) passed the
+simple knowledge question, historical recall and spreadsheet edit, using one,
+three and two calls respectively, without creating plans. The complex two-source
+report stayed in the direct workflow and timed out while composing. Its overall
+score was 3/4, with one timeout and a 12.429-second median; this is not evidence
+that automatic routing selected good decompositions.
+
+The routing instruction was then clarified to choose delegation before work
+that combines multiple independent sources into an artefact, coordinates
+dependent deliverables, or needs a multi-stage investigation. This is a semantic
+model decision, not a phrase matcher. The explicit-planner cohort bypassed this
+decision, so its results are unaffected by that instruction change. Each report
+records the precise source hashes used.
+
+The follow-up (`delegated-routing-criteria.json`) again passed the simple
+question in one call, but the two-source report still used the direct workflow
+and timed out while composing: 1/2 passed, one timeout, median 64.195 seconds.
+The wording clarification therefore did not establish a routing improvement.
+The mechanism is integrated and its route is covered by scripted tests, but
+dependable automatic selection remains an unresolved model limitation. The
+explicit-planner gains must not be presented as proven end-to-end gains for
+ordinary chat requests.
+
+The full offline suite passed 380 tests, including 24 new delegation tests.
+These exercise real registry dispatch, full review generation, actual host
+approval and written bytes, nested delegation, recovery, scope and cancellation.
+JavaScript syntax and Git whitespace checks also passed. Offline tests use
+scripted decisions and establish host behaviour, not live model competence.
+
+## Interpretation and limits
+
+The task tree gives the model narrower jobs and gives the host explicit state,
+dependencies, provenance checks and bounded recovery. It does not change the
+model's weights. Specialist profiles are trusted role instructions with scoped
+tools, not independently trained experts. Workers currently execute serially.
+
+Root goals remain a fallible model interpretation: the planner can omit part of
+the request or choose inappropriate constraints. Literal inclusion establishes
+that a value appeared in evidence, not that its assigned label is correct or
+that the surrounding conclusion follows. Review workers use the same fallible
+model. Passing these fixtures cannot certify broader accuracy.
+
+The default interactive complex-task ceiling is 24 model calls; measured
+twelve-call outcomes do not establish the success rate or latency at that
+larger ceiling. Simple requests retain their direct route and six-call ceiling.
+All descendants share usage and the existing permission registry. No model
+output approves a write. Plans are saved with completed runs; automatic crash
+recovery and continuation after an approved write are not implemented.

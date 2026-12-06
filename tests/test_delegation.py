@@ -1,0 +1,430 @@
+"""Real host execution boundaries for adaptive plans, without model inference."""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from langchain_core.messages import AIMessage
+
+from capabilities import Budget, Policy
+from coordinator import run_task
+from edit_actions import perform_edit_action
+import memory
+
+
+def goal(identifier="report", kind="proposal", path="report.md", sources=True, facts=("owner", "reference")):
+    return dict(id=identifier, description="Requested deliverable", kind=kind, path=path,
+        requires_sources=sources, minimum_sources=1 if sources else 0, freshness="any", required_facts=list(facts))
+
+
+def task(identifier, kind="reason", tool="", depends=(), produces=(), tools=(), specialist="extract"):
+    return dict(id=identifier, objective=f"Perform {identifier}", specialist=specialist, kind=kind,
+        tool=tool, tools=list(tools), depends_on=list(depends), goal_ids=list(produces))
+
+
+def plan(goals, tasks):
+    return dict(goals=goals, tasks=tasks, clarification="")
+
+
+def source_id(references):
+    return next(record["source_observation"]["id"] for record in references if record["role"] == "tool")
+
+
+def read_result(*args):
+    return dict(status="result", text="", source_observations=[], facts=[], arguments=dict(relative_path="notes.txt"))
+
+
+def extracted(stage, schema, instruction, request, references):
+    identifier = source_id(references)
+    evidence = next(record["evidence_id"] for record in references if record["role"] == "tool")
+    return dict(status="result", text="", source_observations=[identifier], facts=[
+        dict(label="owner", value="Priya", evidence_id=evidence),
+        dict(label="reference", value="REF-735", evidence_id=evidence)])
+
+
+def composed(stage, schema, instruction, request, references):
+    identifier = source_id(references)
+    return dict(status="result", text="", source_observations=[identifier], facts=[], arguments=dict(
+        relative_path="report.md", content="Owner: Priya\nReference: REF-735\n", content_basis="source_based",
+        source_observations=[identifier]))
+
+
+class ScriptedModel:
+    def __init__(self, replies, delegate=False):
+        self.replies, self.calls, self.delegate = iter(replies), [], delegate
+
+    def bind_tools(self, tools):
+        return self
+
+    def invoke(self, messages):
+        return AIMessage(content="", additional_kwargs={"jarvis_action": "delegate"}) if self.delegate else AIMessage(content="Hello")
+
+    def structured_task(self, stage, schema, instruction, request, references, **options):
+        self.calls.append((stage, schema, instruction, request, references))
+        reply = next(self.replies)
+        value = reply(stage, schema, instruction, request, references) if callable(reply) else reply
+        return AIMessage(content=json.dumps(value))
+
+
+class DelegationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        database = patch.object(memory, "DB_PATH", self.root / "history.db")
+        database.start()
+        self.addCleanup(database.stop)
+        memory.init_database()
+        self.folder = self.root / "project"
+        self.folder.mkdir()
+        (self.folder / "notes.txt").write_text("Owner: Priya\nReference: REF-735\n", encoding="utf-8")
+        self.project_id = memory.register_project("Fixture", "Delegation", self.folder)
+        self.project = memory.get_project(self.project_id)
+        self.session_id = memory.create_session("Fixture", "project", self.project_id)
+        self.policy = Policy(workspace_read=False, project_read_roots=frozenset([str(self.folder)]))
+
+    def run_model(self, replies, **options):
+        model = ScriptedModel(replies, delegate=options.pop("automatic", False))
+        budget = options.pop("budget", Budget(max_models=20))
+        result = run_task("Read notes.txt and prepare the requested report", model, project=self.project,
+            policy=options.pop("policy", self.policy), capability=options.pop("capability", "delegated"),
+            budget=budget, session_id=self.session_id, **options)
+        return result, model
+
+    def report_plan(self):
+        return plan([goal()], [task("read", "tool", "read_project_file", specialist="research"),
+            task("facts", depends=["read"]), task("compose", "tool", "propose_new_text_file",
+                depends=["facts"], produces=["report"], tools=["propose_new_text_file"], specialist="compose")])
+
+    def test_plan_extracts_literal_facts_and_proposes_only_after_evidence(self):
+        result, model = self.run_model([self.report_plan(), read_result, extracted, composed])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (4, 2))
+        self.assertEqual(result.plan["goals"][0]["status"], "awaiting_approval")
+        self.assertEqual([node["status"] for node in result.plan["nodes"]], ["done", "done", "review_ready"])
+        self.assertFalse((self.folder / "report.md").exists())
+        self.assertEqual(result.receipts[-1].artifact["source_observations"][0]["id"], result.receipts[0].call_id)
+        self.assertEqual(len(result.reviews), 1)
+
+    def test_automatic_route_uses_the_first_action_call_then_shared_plan(self):
+        result, model = self.run_model([self.report_plan(), read_result, extracted, composed], automatic=True, capability="general")
+        self.assertEqual(result.status, "needs_approval")
+        self.assertEqual(result.model_calls, 5)
+
+    def test_delegation_can_extend_through_multiple_levels(self):
+        answer = goal("answer", "answer", "", False, ())
+        branch = task("branch", "delegate", produces=["answer"], specialist="coordinate")
+        replies = [plan([answer], [branch]), *[dict(tasks=[branch], clarification="") for _ in range(4)],
+            dict(tasks=[task("leaf", produces=["answer"], specialist="analyse")], clarification=""),
+            dict(status="result", text="A bounded answer", source_observations=[], facts=[])]
+        result, model = self.run_model(replies)
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual(len(result.plan["nodes"]), 6)
+        self.assertEqual(result.model_calls, 7)
+
+    def test_children_cannot_claim_completion_without_fulfilling_parent_goal(self):
+        answer = goal("answer", "answer", "", False, ())
+        result, model = self.run_model([plan([answer], [task("branch", "delegate", produces=["answer"])]),
+            dict(tasks=[task("unrelated")], clarification=""),
+            dict(status="result", text="Some unrelated work", source_observations=[], facts=[]),
+            dict(action="stop", tasks=[], text="Deliverable remains missing")])
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+
+    def test_child_scope_cannot_grow_even_during_repair(self):
+        answer = goal("answer", "answer", "", False, ())
+        result, model = self.run_model([plan([answer], [task("branch", "delegate", tools=["read_project_file"], produces=["answer"])]),
+            dict(tasks=[task("write", "tool", "propose_new_text_file", produces=["answer"])], clarification=""),
+            dict(action="replace", tasks=[task("write", "tool", "propose_new_text_file", produces=["answer"])], text="")])
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.tool_calls, 0)
+        self.assertFalse(result.reviews)
+        self.assertFalse((self.folder / "report.md").exists())
+
+    def test_budget_is_shared_across_all_delegation_levels(self):
+        answer = goal("answer", "answer", "", False, ())
+        branch = task("branch", "delegate", produces=["answer"])
+        result, model = self.run_model([plan([answer], [branch]),
+            dict(tasks=[branch], clarification=""), dict(tasks=[task("leaf", produces=["answer"])], clarification="")],
+            budget=Budget(max_models=3))
+        self.assertEqual(result.model_calls, 3)
+        self.assertEqual(len(model.calls), 3)
+        self.assertEqual(result.status, "partial")
+
+    def test_fabricated_fact_quote_never_reaches_composition(self):
+        def wrong(*args):
+            value = extracted(*args)
+            value["facts"][0]["value"] = "Invented"
+            return value
+        result, model = self.run_model([self.report_plan(), read_result, wrong,
+            dict(action="stop", tasks=[], text="Cannot support the fact")])
+        self.assertEqual(result.tool_calls, 1)
+        self.assertFalse(result.reviews)
+        self.assertEqual(result.status, "partial")
+
+    def test_invalid_source_basis_is_rejected_before_proposal_dispatch(self):
+        def wrong(*args):
+            value = composed(*args)
+            value["arguments"]["content_basis"] = "user_supplied"
+            return value
+        result, model = self.run_model([self.report_plan(), read_result, extracted, wrong,
+            dict(action="stop", tasks=[], text="Source declaration was invalid")])
+        self.assertFalse(result.reviews)
+        self.assertEqual(result.tool_calls, 1)
+        self.assertIn("invalid_output", [event.outcome for event in result.diagnostics])
+
+    def test_permission_denial_stops_without_replanning_or_source_access(self):
+        gate = SimpleNamespace(cancelled=False, can_request=lambda *args: True,
+            authorise=Mock(return_value=False), progress=Mock())
+        evidence = goal("evidence", "evidence", "notes.txt", True, ())
+        result, model = self.run_model([plan([evidence], [task("read", "tool", "read_project_file", produces=["evidence"])]), read_result],
+            policy=Policy(workspace_read=False, permission_gate=gate))
+        self.assertEqual(result.status, "partial")
+        self.assertEqual((result.model_calls, result.tool_calls), (2, 0))
+        self.assertEqual(result.receipts[0].status, "denied")
+        self.assertNotIn("REF-735", result.receipts[0].content)
+
+    def test_plan_persistence_tracks_real_approval_and_is_chat_scoped(self):
+        result, model = self.run_model([self.report_plan(), read_result, extracted, composed])
+        memory.save_session_turn(self.session_id, self.project_id, "Prepare report", result)
+        other = memory.create_session("Other", "project", self.project_id)
+        self.assertEqual(memory.session_task_plans(other), {})
+        self.assertEqual(memory.session_task_plans(self.session_id)[result.run_id]["goals"][0]["status"], "awaiting_approval")
+        review = result.reviews[0]
+        written = perform_edit_action("approve", review.proposal_id, self.project_id, self.session_id, review.token)
+        self.assertEqual(written.status, "completed")
+        self.assertEqual(memory.session_task_plans(self.session_id)[result.run_id]["goals"][0]["status"], "written_unverified")
+        self.assertIn("REF-735", (self.folder / "report.md").read_text())
+        memory.delete_session(self.session_id)
+        self.assertEqual(memory.session_task_plans(self.session_id), {})
+
+    def test_missing_fact_step_can_be_repaired_by_delegating_smaller_workers(self):
+        initial = self.report_plan()
+        initial["tasks"].pop(1)
+        initial["tasks"][1]["depends_on"] = ["read"]
+        replacement = dict(action="replace", text="", tasks=[task("extract"),
+            task("write", "tool", "propose_new_text_file", depends=["extract"], produces=["report"], specialist="compose")])
+        result, model = self.run_model([initial, read_result, composed, replacement, extracted, composed])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual(result.model_calls, 6)
+        self.assertTrue(any("/repair" in node["key"] for node in result.plan["nodes"]))
+
+    def test_inline_facts_need_no_arbitrary_read(self):
+        request = "Create report.md from supplied facts: Owner: Priya. Reference: REF-735."
+        inline = dict(status="result", text="", source_observations=[], facts=[
+            dict(label="owner", value="Priya", evidence_id="user"),
+            dict(label="reference", value="REF-735", evidence_id="user")])
+        supplied = dict(status="result", text="", source_observations=[], facts=[], arguments=dict(relative_path="report.md",
+            content="Owner: Priya\nReference: REF-735\n", content_basis="user_supplied", source_observations=[]))
+        model = ScriptedModel([plan([goal(sources=False)], [task("facts"),
+            task("compose", "tool", "propose_new_text_file", depends=["facts"], produces=["report"], specialist="compose")]), inline, supplied])
+        result = run_task(request, model, project=self.project, policy=self.policy, capability="delegated", session_id=self.session_id)
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([receipt.name for receipt in result.receipts], ["propose_new_text_file"])
+
+    def test_invalid_cyclic_plan_is_rejected_and_replanned_before_execution(self):
+        answer = goal("answer", "answer", "", False, ())
+        cyclic = plan([answer], [task("first", depends=["second"]), task("second", depends=["first"], produces=["answer"])])
+        valid = dict(tasks=[task("answer", produces=["answer"])], clarification="")
+        result, model = self.run_model([cyclic, valid, dict(status="result", text="A response", facts=[], source_observations=[])])
+        self.assertEqual(result.status, "answered")
+        self.assertEqual(result.model_calls, 3)
+        self.assertEqual(result.tool_calls, 0)
+        self.assertIn("Cyclic", result.plan["planning_issue"])
+
+    def test_cancellation_retains_plan_and_prevents_later_dispatch(self):
+        gate = SimpleNamespace(cancelled=False, can_request=lambda *args: True, progress=Mock())
+        def cancel(*args):
+            gate.cancelled = True
+            return read_result()
+        result, model = self.run_model([self.report_plan(), cancel], policy=Policy(workspace_read=False,
+            project_read_roots=frozenset([str(self.folder)]), permission_gate=gate))
+        self.assertEqual(result.plan["status"], "cancelled")
+        self.assertEqual(result.tool_calls, 0)
+        self.assertFalse(result.reviews)
+
+    def test_simple_local_answer_still_uses_one_model_call(self):
+        from local_model import LocalAgentModel
+        chat = Mock(model="qwen3:4b")
+        chat.bind.return_value = chat
+        chat.invoke.return_value = AIMessage(content='{"objective":"greet","action":"answer","arguments":{},"text":"Hello"}')
+        result = run_task("Hello", LocalAgentModel(chat), project=self.project, policy=self.policy)
+        self.assertEqual(result.status, "answered")
+        self.assertEqual(result.model_calls, 1)
+        self.assertEqual(chat.invoke.call_count, 1)
+        self.assertFalse(result.plan)
+
+    def test_live_web_plan_and_write_still_need_separate_permissions(self):
+        from web_app import Application
+        model = ScriptedModel([self.report_plan(), read_result, extracted, composed], delegate=True)
+        application = Application(lambda: model)
+        application.change("scope", {"mode": "project", "project": "Fixture"})
+        snapshot = application.start("Read notes.txt and prepare report.md", {})
+        job = application.jobs[snapshot["id"]]
+        try:
+            for expected in ("project_read", "file_write"):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    current = job.snapshot()
+                    if current["pending"]:
+                        break
+                    time.sleep(.01)
+                self.assertIsNotNone(current["pending"], current)
+                self.assertEqual(current["pending"]["effect"], expected)
+                self.assertIsNotNone(current["plan"])
+                self.assertFalse((self.folder / "report.md").exists())
+                job.decide(current["pending"]["id"], True)
+            job.worker.join(5)
+            self.assertFalse(job.worker.is_alive())
+            self.assertEqual(job.snapshot()["result"]["plan"]["goals"][0]["status"], "written_unverified")
+            history = application.state()["history"]
+            self.assertTrue(any(turn["plan"] for turn in history))
+            self.assertNotIn("Approval token:", json.dumps(history))
+        finally:
+            job.cancel()
+            job.worker.join(5)
+
+    def test_freshness_contract_cannot_treat_a_fresh_read_as_historical(self):
+        evidence = goal("evidence", "evidence", "notes.txt", True, ())
+        evidence["freshness"] = "historical"
+        result, model = self.run_model([plan([evidence], [task("read", "tool", "read_project_file", produces=["evidence"])]),
+            read_result, dict(action="stop", tasks=[], text="Historical evidence was not obtained")])
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+
+    def test_simple_composer_can_supply_quoted_inline_facts_without_an_extractor(self):
+        request = "Create report.md from supplied facts: Owner: Priya. Reference: REF-735."
+        response = dict(status="result", text="", source_observations=[], facts=[
+            dict(label="owner", value="Priya", evidence_id="user"),
+            dict(label="reference", value="REF-735", evidence_id="user")],
+            arguments=dict(relative_path="report.md", content="Owner: Priya\nReference: REF-735\n",
+                content_basis="user_supplied", source_observations=[]))
+        supplied_goal = goal(sources=False)
+        supplied_goal["freshness"] = "current"
+        model = ScriptedModel([plan([supplied_goal], [task("compose", "tool", "propose_new_text_file",
+            produces=["report"], specialist="compose")]), response])
+        result = run_task(request, model, project=self.project, policy=self.policy, capability="delegated", session_id=self.session_id)
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (2, 1))
+
+    def test_empty_scopes_never_emit_empty_enums_to_the_local_provider(self):
+        from delegation import plan_schema
+        def inspect(value):
+            if isinstance(value, dict):
+                if "enum" in value:
+                    self.assertTrue(value["enum"])
+                for child in value.values():
+                    inspect(child)
+            elif isinstance(value, list):
+                for child in value:
+                    inspect(child)
+        inspect(plan_schema([], []))
+
+    def test_root_can_reallocate_a_worker_without_granting_a_child_more_tools(self):
+        answer = goal("answer", "answer", "", False, ())
+        result, model = self.run_model([plan([answer], [task("first", produces=["answer"])]),
+            dict(status="blocked", text="Need a different worker", facts=[], source_observations=[]),
+            dict(action="stop", tasks=[], text="This worker cannot finish"),
+            dict(tasks=[task("replacement", produces=["answer"])], clarification=""),
+            dict(status="result", text="An answer from the replacement", facts=[], source_observations=[])])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual(result.plan["root_revisions"], 1)
+        self.assertEqual(result.plan["goals"][0]["status"], "satisfied_unverified")
+
+    def test_approved_project_creation_replans_in_the_new_scope(self):
+        from web_app import Application
+        initial = plan([goal(sources=False, facts=())], [task("create", "tool", "request_new_project", specialist="operate"),
+            task("continue", "delegate", depends=["create"], produces=["report"], specialist="coordinate")])
+        created = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(name="Delegated project"))
+        continued = dict(tasks=[task("write", "tool", "propose_new_text_file", produces=["report"], specialist="compose")], clarification="")
+        written = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(relative_path="report.md",
+            content="Ready", content_basis="user_supplied", source_observations=[]))
+        model = ScriptedModel([initial, created, continued, written], delegate=True)
+        with patch.object(memory, "DEFAULT_PROJECTS_DIR", self.root / "new-projects"):
+            application = Application(lambda: model)
+            application.change("scope", {"mode": "general", "project": None})
+            snapshot = application.start("Create a project and save report.md containing supplied text: Ready", {})
+            job = application.jobs[snapshot["id"]]
+            try:
+                for expected in ("project_create", "project_read", "file_write"):
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        current = job.snapshot()
+                        if current["pending"]:
+                            break
+                        time.sleep(.01)
+                    self.assertIsNotNone(current["pending"], current)
+                    self.assertEqual(current["pending"]["effect"], expected)
+                    job.decide(current["pending"]["id"], True)
+                job.worker.join(5)
+                self.assertFalse(job.worker.is_alive())
+                self.assertEqual(job.result["plan"]["scope_revisions"], 1)
+                project = next(project for project in memory.list_projects() if project["name"] == "Delegated project")
+                self.assertEqual((Path(project["root_path"]) / "report.md").read_text(), "Ready")
+            finally:
+                job.cancel()
+                job.worker.join(5)
+
+    def test_cancelling_after_preparation_does_not_offer_or_read_a_new_review(self):
+        gate = SimpleNamespace(cancelled=False, progress=Mock(), can_request=lambda *args: False)
+        report = goal(sources=False, facts=())
+        answer = goal("answer", "answer", "", False, ())
+        initial = plan([report, answer], [task("write", "tool", "propose_new_text_file", produces=["report"]),
+            task("answer", depends=["write"], produces=["answer"])])
+        prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(relative_path="report.md",
+            content="Prepared draft", content_basis="generated", source_observations=[]))
+        def cancel(*args):
+            gate.cancelled = True
+            return dict(status="result", text="Do not publish", facts=[], source_observations=[])
+        with patch("editing.create_review") as review:
+            result, model = self.run_model([initial, prepared, cancel], policy=Policy(workspace_read=False,
+                project_read_roots=frozenset([str(self.folder)]), permission_gate=gate))
+        self.assertEqual(result.plan["status"], "cancelled")
+        self.assertFalse(result.reviews)
+        review.assert_not_called()
+        self.assertFalse((self.folder / "report.md").exists())
+        self.assertNotIn("Do not publish", result.text)
+
+    def test_review_worker_sees_proposed_inputs_without_promoting_them_to_sources(self):
+        initial = self.report_plan()
+        initial["goals"].append(goal("review", "answer", "", True, ()))
+        initial["tasks"].append(task("review", depends=["compose"], produces=["review"], specialist="review"))
+        def reviewed(stage, schema, instruction, request, references):
+            proposed = next(record for record in references if record["role"] == "prepared_artefact_request")
+            self.assertIn("REF-735", proposed["content"])
+            self.assertTrue(all(record.get("evidence_id") is None for record in references
+                if record["role"] == "tool" and record.get("tool") == "propose_new_text_file"))
+            return dict(status="result", text="Draft review result, interpretation unverified.", facts=[],
+                source_observations=[source_id(references)])
+        result, model = self.run_model([initial, read_result, extracted, composed, reviewed])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertIn("Draft review result", result.text)
+
+    def test_nested_workbook_arguments_remain_typed_and_require_actual_approval(self):
+        from openpyxl import load_workbook
+        initial = plan([goal(path="example.xlsx", sources=False, facts=())],
+            [task("workbook", "tool", "propose_new_workbook", produces=["report"], specialist="operate")])
+        prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
+            relative_path="example.xlsx", changes=dict(sheet_name="Example", values=[["Item", "Amount"],
+                ["Sample", 12]], formats=[dict(cell_range="A1:B1", bold=True)], as_table=True)))
+        result, model = self.run_model([initial, prepared])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        destination = self.folder / "example.xlsx"
+        self.assertFalse(destination.exists())
+        review = result.reviews[0]
+        written = perform_edit_action("approve", review.proposal_id, self.project_id, self.session_id, review.token)
+        self.assertEqual(written.status, "completed", written.text)
+        workbook = load_workbook(destination)
+        try:
+            self.assertEqual(workbook["Example"]["B2"].value, 12)
+            self.assertTrue(workbook["Example"]["A1"].font.bold)
+            self.assertEqual(len(workbook["Example"].tables), 1)
+        finally:
+            workbook.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

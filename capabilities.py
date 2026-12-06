@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+DEFAULT_COMPLEX_MODEL_CALLS = 24
+
 
 class Effect(StrEnum):
     COMPUTE = "compute"
@@ -101,6 +103,16 @@ class Budget:
     max_models: int = 6
     tools: int = 0
     models: int = 0
+    max_delegated_models: int | None = None
+    max_plan_nodes: int = 128
+    _delegating: bool = field(default=False, init=False, repr=False)
+
+    def enter_delegation(self):
+        """Allocate the host-configured complex-task ceiling once; never reset usage."""
+        if not self._delegating:
+            if self.max_delegated_models is not None:
+                self.max_models = max(self.max_models, self.max_delegated_models)
+            self._delegating = True
 
     def model_call(self):
         if self.models >= self.max_models:

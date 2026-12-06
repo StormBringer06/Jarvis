@@ -23,6 +23,13 @@ requests use a named, recently used, or unambiguous project. Choose a project to
 pin the chat. Select Infer mode for dynamic project switching. **General** disables
 project context for that chat.
 
+Complex requests can use an adaptive task plan. The activity area shows the
+specialist subtasks and their current states; the saved reply includes a
+collapsible plan with its deliverables and dependencies. These are execution
+states, not private model reasoning or a guarantee that the answer is correct.
+Prepared changes still open the usual complete review and permission pop-up.
+See [adaptive delegation](delegation.md) for budgets and limitations.
+
 **Add a project** requires only a name. If no folder is selected, Jarvis creates
 `projects\<name>` inside the Jarvis directory. The form shows the default location;
 **Choose existing folder** selects an existing project folder instead, and

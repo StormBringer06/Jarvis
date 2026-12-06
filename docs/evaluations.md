@@ -19,6 +19,7 @@ repeatable comparison entry point.
 | Spreadsheet edit | Reviewed bytes reopen with requested numeric value/format and preserved unrelated cells/sheet |
 | Report creation | Approved Markdown contains the source owner/code and declares real observations |
 | Supplied report | Approved Markdown contains inline owner/code without obtaining an unnecessary source observation |
+| Multiple-source report | Approved comparison contains both owners/codes and distinct source observations |
 | Ambiguity | Missing target/replacement prompts clarification without a proposal or mutation |
 | Denial | Actual pending read request is denied; no source payload or claimed code returns |
 | Cancellation | Cancelling an actual pending permission unblocks the task without returning the source |
@@ -121,3 +122,10 @@ The [orchestration investigation](reliability-investigation.md) compares catalog
 size, conversation history and native versus split tool emission. Its adapters
 are experimental and do not change runtime defaults. It includes a supplied-text
 control and a direct Ollama probe that never executes returned calls.
+
+`evaluations.delegated` compares the implemented [adaptive task tree](delegation.md)
+with delegation disabled at matched six- or twelve-call budgets. Explicit planned
+profiles isolate execution from routing; adaptive profiles include the existing
+first-decision route. All workers share the same local model and task budget.
+See [delegation results](delegation-results.md) for the measured comparisons,
+failed attempts and remaining limits.

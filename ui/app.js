@@ -18,14 +18,28 @@ function controls(working) {
   for (const button of $('#project-resources').querySelectorAll('button')) button.disabled = working;
   $('#activity').hidden = !working;
   $('#activity-log').hidden = !working;
+  if (!working) $('#active-plan').hidden = true;
   for (const button of document.querySelectorAll('[data-file-action]')) button.disabled = working;
 }
 function option(value, text) { const item = document.createElement('option'); item.value = value; item.textContent = text; return item; }
-function message(speaker, text, metadata, files = []) {
+function message(speaker, text, metadata, files = [], plan = null) {
   const item = document.createElement('article'); item.className = 'message ' + (speaker === 'You' ? 'user' : 'assistant');
   const label = document.createElement('div'); label.className = 'speaker'; label.textContent = speaker;
   const body = document.createElement('div'); body.className = 'body'; body.textContent = text;
   item.append(label, body);
+  if (plan) {
+    const details = document.createElement('details'); details.className = 'task-plan';
+    const heading = document.createElement('summary'); heading.textContent = 'Task plan · ' + plan.status.replaceAll('_', ' ');
+    details.append(heading);
+    for (const goal of plan.goals || []) {
+      const line = document.createElement('p'); line.textContent = goal.description + ' — ' + goal.status.replaceAll('_', ' '); details.append(line);
+    }
+    for (const node of plan.nodes || []) {
+      const line = document.createElement('div'); line.textContent = node.objective + ' · ' + node.status.replaceAll('_', ' ');
+      line.style.paddingInlineStart = Math.min(node.key.split('/').length - 2, 8) * 0.75 + 'rem'; details.append(line);
+    }
+    item.append(details);
+  }
   if (metadata) { const detail = document.createElement('div'); detail.className = 'metadata'; detail.textContent = metadata; item.append(detail); }
   for (const file of files) {
     const card = document.createElement('div'); card.className = 'file-result';
@@ -88,7 +102,7 @@ function render() {
   }
   for (const turn of state.history) {
     message('You', turn.task);
-    message('Jarvis', turn.result, turn.status.replaceAll('_', ' ') + ' · ' + turn.verification.replaceAll('_', ' ') + ' · ' + turn.tool_calls + ' tool calls', turn.files || []);
+    message('Jarvis', turn.result, turn.status.replaceAll('_', ' ') + ' · ' + turn.verification.replaceAll('_', ' ') + ' · ' + turn.tool_calls + ' tool calls', turn.files || [], turn.plan);
   }
 }
 async function refresh() { state = await api('/api/state'); render(); }
@@ -123,6 +137,11 @@ async function poll() {
       $('#activity-text').textContent = job.cancelled ? 'Stopping at the next safe boundary…' : job.pending ? 'Waiting for your permission…' : job.activity?.at(-1)?.message || 'Jarvis is working…';
       $('#activity-log').replaceChildren(...(job.activity || []).slice(-8).map(step => {
         const item = document.createElement('li'); item.textContent = step.message; return item;
+      }));
+      $('#active-plan').hidden = !job.plan;
+      $('#active-plan-content').replaceChildren(...(job.plan?.nodes || []).map(node => {
+        const item = document.createElement('div'); item.textContent = node.objective + ' · ' + node.status.replaceAll('_', ' ');
+        item.style.paddingInlineStart = Math.min(node.key.split('/').length - 2, 8) * 0.75 + 'rem'; return item;
       }));
       if (job.pending && !job.cancelled) showPermission(job.pending); else closePermission();
     }

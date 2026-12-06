@@ -22,6 +22,12 @@ useful criticism, but does not independently verify an answer. Repeating that lo
 for arithmetic, file reads, conversation, and future browser actions is expensive
 and gives a misleading common `approved` flag.
 
+Complex requests can now enter [adaptive delegation](delegation.md) from the
+existing first semantic decision. A planner declares goals and dependencies;
+scoped specialist workers can delegate further under host-owned state, shared
+budgets and the same registry. Simple requests retain the direct path. This is
+not a universal reviewer loop, and model judgements remain unverified.
+
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.
 `spreadsheet_tools.py` supplies bounded read-only XLSX metadata and cell previews;
@@ -118,10 +124,12 @@ Shared `Receipt`, `TaskResult`, `EditReview` and `ModelDiagnostic` records live 
 `records.py`, independently of coordinator execution. `source_inspection.py` extracts
 Python syntax facts without executing the inspected code.
 
-Normal requests use the bounded general agent. Only literal arithmetic syntax
+Normal requests start in the bounded general agent, which can select a delegated
+task tree without a separate routing call. Only literal arithmetic syntax
 has a deterministic shortcut; no intent phrases choose specialist workflows.
 Explicit CLI capability/worksheet/URL options can select a fixed specialist. This is an incremental
-coordinator, not a complete planner for arbitrary multi-step tasks.
+coordinator. Accepted plans track explicit goal contracts, but are still fallible
+interpretations rather than a complete formal specification of arbitrary requests.
 
 ## Execution and verification are separate
 
@@ -348,3 +356,9 @@ The [orchestration investigation](reliability-investigation.md) compares reduced
 catalogues, shortened ledgers and native tool calls without changing production
 defaults. Those experiments did not establish a reliable replacement for the
 current adapter or justify a new routing architecture.
+
+The subsequent [adaptive delegation implementation](delegation.md) tests a
+different hypothesis: explicit deliverable contracts, dependency-scoped evidence
+and narrow specialist calls can help the same local model complete complex
+work. It retains the existing adapter and permission registry. See the
+[delegation results](delegation-results.md) for measured outcomes and limits.

@@ -18,7 +18,7 @@ through bounded semantic decisions:
 1. In inferred scope, choose General, a registered project ID or clarification
    through a bounded local-model call. Explicit General/project modes bypass this
    inference. Then infer the user's objective and select a tool, answer, clarification or
-   unsupported-capability response in one schema-constrained model decision.
+   unsupported-capability response, or delegation in one schema-constrained model decision.
    One action enum contains those response choices and the available tool names;
    there is no separate tool field that could contradict the action.
    Tool names and descriptions come from host registrations. When a selected
@@ -29,6 +29,12 @@ through bounded semantic decisions:
    answer. Conversation references help resolve intent but grant no access.
 3. Stop immediately when a write proposal is ready. The host presents its full
    review and waits for human approval; the model cannot approve or apply it.
+
+The direct loop retains that stopping rule. The delegated path instead maintains
+an explicit task tree and may prepare independent proposals before returning
+them for host review. It does not assume that proposed files already exist.
+See [adaptive delegation](delegation.md) for worker scopes, quoted-fact contracts,
+recovery, shared budgets, plan views and current limitations.
 
 Context inference, each action selection and each argument-generation call consume a model-call
 allowance. No-input tools need no argument call. Tool dispatch consumes the

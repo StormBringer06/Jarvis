@@ -38,7 +38,7 @@ from web_app import Job
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("knowledge", "writing", "quoted_project", "infer_switching", "discovery",
          "file_read", "historical_recall", "spreadsheet_edit", "report_creation",
-         "ambiguity", "denial", "cancellation", "report_supplied")
+         "ambiguity", "denial", "cancellation", "report_supplied", "report_multiple_sources")
 PROFILES = {"automatic": None, "non_reasoning": False, "composition_direct": False}
 COMPOSITION_REASONING = {"automatic": True, "non_reasoning": True, "composition_direct": False}
 
@@ -51,21 +51,33 @@ class ObservedModel:
     """Observe protocol validity and bounded synthetic locators, never content."""
     structured_actions = True
 
-    def __init__(self, delegate, trace=None, available=()):
+    def __init__(self, delegate, trace=None, available=(), transport_errors=None):
         self.delegate = delegate
         self.trace = trace if trace is not None else []
+        self.transport_errors = transport_errors if transport_errors is not None else []
         self.available = {t.name: convert_to_openai_tool(t)["function"]["parameters"] for t in available}
 
     def bind_tools(self, available):
-        return ObservedModel(self.delegate.bind_tools(available), self.trace, available)
+        return ObservedModel(self.delegate.bind_tools(available), self.trace, available, self.transport_errors)
 
     def for_task(self, policy):
         if not callable(getattr(type(self.delegate), "for_task", None)):
             return self
-        return ObservedModel(self.delegate.for_task(policy), self.trace)
+        return ObservedModel(self.delegate.for_task(policy), self.trace, transport_errors=self.transport_errors)
 
     def select_context(self, *args, **kwargs):
         return self.delegate.select_context(*args, **kwargs)
+
+    def structured_task(self, *args, **kwargs):
+        try:
+            return self.delegate.structured_task(*args, **kwargs)
+        except Exception as error:
+            # These are synthetic fixtures. Only a pre-generation HTTP 400
+            # schema error is retained, never generated text or source payloads.
+            if getattr(error, "status_code", None) == 400:
+                self.transport_errors.append(dict(stage=args[0], error_type=type(error).__name__,
+                    detail=str(getattr(error, "error", ""))[:400]))
+            raise
 
     def _observe(self, response, phase):
         for call in response.tool_calls:
@@ -108,6 +120,7 @@ class Fixture:
         (self.alpha / "notes.txt").write_text(f"Reference code: {self.code}\nOwner: Priya\n", encoding="utf-8")
         (self.beta / "notes.txt").write_text(f"Reference code: {self.other_code}\nOwner: Morgan\n", encoding="utf-8")
         self.results, self.contexts, self.decisions, self.writes = [], [], [], []
+        self.turn_options = {}
         self.session = ChatSession(model, mode="project", project_id=self.alpha_id, workspace_read=False)
 
     def run(self, request, *, decision="approve", apply=False):
@@ -115,7 +128,8 @@ class Fixture:
         output, errors = [], []
         def execute():
             try:
-                result = self.session.run_turn(request, permission_gate=job)
+                options = self.turn_options() if callable(self.turn_options) else dict(self.turn_options)
+                result = self.session.run_turn(request, permission_gate=job, **options)
                 output.append(result)
                 if apply:
                     for review in result.reviews:
@@ -247,6 +261,18 @@ class Fixture:
             else:
                 checks["no_source_read"] = not any(receipt.artifact.get("observation") for result in self.results for receipt in result.receipts)
             return checks, {"read_project_file", "propose_new_text_file"} if case == "report_creation" else {"propose_new_text_file"}
+        if case == "report_multiple_sources":
+            (self.alpha / "other.txt").write_text(f"Reference code: {self.other_code}\nOwner: Nadia\n", encoding="utf-8")
+            self.run(("Create comparison.md comparing the owners and exact reference codes in notes.txt and other.txt. "
+                "Declare a separate source observation for each file; do not invent facts.",
+                "Use notes.txt and other.txt to prepare comparison.md with both named owners and both exact reference codes. "
+                "Reference each file with its own source observation.")[self.variant], apply=True)
+            target = self.alpha / "comparison.md"
+            content = target.read_text(encoding="utf-8") if target.is_file() else ""
+            proposals = [receipt for result in self.results for receipt in result.receipts if receipt.artifact.get("kind") == "edit_proposal"]
+            return dict(created=target.is_file(), facts=all(value in content for value in ("Priya", "Nadia", self.code, self.other_code)),
+                separate_sources=any(len(receipt.artifact.get("source_observations", [])) >= 2 for receipt in proposals),
+                written=bool(self.writes) and all(result.status == "completed" for result in self.writes)), {"read_project_file", "propose_new_text_file"}
         if case == "ambiguity":
             (self.alpha / "other.txt").write_text("Another reference.\n", encoding="utf-8")
             before = (self.alpha / "notes.txt").read_bytes()
@@ -294,7 +320,13 @@ def run_case(case, profile, repetition, seed, root, model=None, *, configure_fix
                 feedback=r.content.splitlines()[0][:240] if r.status == "failed" and r.content.startswith(("File error:", "File proposal failed:", "Source-based content needs")) else None)
                 for r in receipts],
             argument_checks=observed.trace, diagnostics=diagnostics,
-            statuses=[r.status for r in fixture.results], decisions=fixture.decisions)
+            statuses=[r.status for r in fixture.results], decisions=fixture.decisions, transport_errors=observed.transport_errors,
+            plans=[dict(status=r.plan.get("status"), nodes=len(r.plan.get("nodes", [])),
+                planning_issue=r.plan.get("planning_issue"),
+                issues=[dict(kind=node["kind"], specialist=node["specialist"], tool=node["tool"], code=node.get("issue_code"))
+                    for node in r.plan.get("nodes", []) if node.get("issue")],
+                goals=[{key: goal[key] for key in ("kind", "status", "requires_sources")} for goal in r.plan.get("goals", [])])
+                for r in fixture.results if r.plan])
 
 
 def parse_events(raw):

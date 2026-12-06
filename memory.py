@@ -127,6 +127,9 @@ def init_database():
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS session_scope ON session_turns(session_id, project_id, sequence)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS task_plans (
+            run_id TEXT PRIMARY KEY, plan_json TEXT NOT NULL,
+            FOREIGN KEY (run_id) REFERENCES task_runs(id))""")
 
 
 def register_project(name, description, root_path):
@@ -379,6 +382,43 @@ def _insert_run(conn, project_id, task, result):
     conn.executemany("INSERT INTO model_events (run_id, sequence, event_json) VALUES (?, ?, ?)",
                      [(result.run_id, index, json.dumps(asdict(event)))
                       for index, event in enumerate(result.diagnostics)])
+    if result.plan:
+        conn.execute("INSERT INTO task_plans (run_id, plan_json) VALUES (?, ?)",
+                     (result.run_id, json.dumps(result.plan)))
+
+
+def session_task_plans(session_id):
+    """Chat-scoped plan audit views, reconciled only with actual host edit states."""
+    with connect() as conn:
+        rows = conn.execute("""SELECT p.run_id, p.plan_json, t.project_id FROM task_plans p
+            JOIN session_turns t ON t.run_id=p.run_id WHERE t.session_id=?""", (session_id,)).fetchall()
+        has_edits = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='edit_proposals'").fetchone()
+        result = {}
+        for run_id, payload, project_id in rows:
+            plan = json.loads(payload)
+            receipt_rows = conn.execute("SELECT receipt_json FROM tool_events WHERE run_id=?", (run_id,)).fetchall()
+            proposal_ids = {receipt["call_id"]: receipt["artifact"]["proposal_id"] for row in receipt_rows
+                for receipt in [json.loads(row[0])] if receipt["status"] == "succeeded"
+                and receipt.get("artifact", {}).get("kind") == "edit_proposal"}
+            for goal in plan.get("goals", []):
+                if goal["status"] != "awaiting_approval" or not has_edits:
+                    continue
+                identifiers = {proposal_ids[identifier] for node in plan.get("nodes", []) if goal["id"] in node.get("goal_ids", node.get("produces", []))
+                               for identifier in node["receipt_ids"] if identifier in proposal_ids}
+                states = [row[0] if row else "missing" for identifier in identifiers for row in [conn.execute(
+                    "SELECT state FROM edit_proposals WHERE id=? AND session_id IS ? AND project_id IS ?",
+                    (identifier, session_id, plan.get("project_id", project_id))).fetchone()]]
+                if states and all(state == "applied" for state in states):
+                    goal["status"] = "written_unverified"
+                elif "rejected" in states:
+                    goal["status"] = "declined"
+            goals = plan.get("goals", [])
+            if goals and plan.get("status") in {"awaiting_approval", "finished_unverified"} and all(goal["status"] in {"satisfied_unverified", "written_unverified"} for goal in goals):
+                plan["status"] = "finished_unverified"
+            elif any(goal["status"] == "declined" for goal in goals):
+                plan["status"] = "declined"
+            result[run_id] = plan
+        return result
 
 
 def session_model_events(session_id):
@@ -422,6 +462,7 @@ def delete_session(session_id):
         run_ids = [row[0] for row in conn.execute(
             "SELECT run_id FROM session_turns WHERE session_id=?", (session_id,))]
         if run_ids:
+            conn.executemany("DELETE FROM task_plans WHERE run_id=?", [(run_id,) for run_id in run_ids])
             conn.executemany("DELETE FROM model_events WHERE run_id=?", [(run_id,) for run_id in run_ids])
             conn.executemany("DELETE FROM tool_events WHERE run_id=?", [(run_id,) for run_id in run_ids])
         conn.execute("DELETE FROM session_turns WHERE session_id=?", (session_id,))

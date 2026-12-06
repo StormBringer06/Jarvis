@@ -24,6 +24,7 @@ from web_tools import (requested_urls, normalise_url,
 from file_discovery import create_discovery_tools, SPREADSHEET_EXTENSIONS
 from resource_inventory import render_resource_inventory
 from evidence import model_tool_message
+from delegation import run_delegated
 
 
 @dataclass
@@ -45,6 +46,7 @@ class Context:
     git_view: str | None = None
     mcp_error: str | None = None
     diagnostics: list[ModelDiagnostic] = field(default_factory=list)
+    task_plan: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -344,6 +346,8 @@ def agent(task: str, context: Context) -> TaskResult:
             context.policy.report_progress("thinking", "Considering the next step")
             response = model_step(context.budget, context.diagnostics, "action_selection",
                                   lambda: active_model.invoke(visible, reasoning=False), retry=True)
+        if response.additional_kwargs.get("jarvis_action") == "delegate":
+            return run_delegated(task, context)
         if response.additional_kwargs.get("argument_generation_required"):
             if context.budget.models >= context.budget.max_models:
                 context.diagnostics.append(ModelDiagnostic("argument_generation", "budget_exhausted",
@@ -394,14 +398,11 @@ def agent(task: str, context: Context) -> TaskResult:
         if any(r.status == "succeeded" and r.artifact.get("kind") == "edit_proposal" for r in results):
             return TaskResult("general", "needs_approval", "proposal", "A proposal is ready for host review.", receipts)
         created = next((r.artifact.get("project") for r in results
-                        if r.status == "succeeded" and r.artifact.get("kind") == "project_created"), None)
+                        if r.status == "succeeded" and r.effect == Effect.PROJECT_CREATE.value
+                        and r.artifact.get("kind") == "project_created"), None)
         if created is not None:
-            context.project = created
-            context.registry.retire_file_scopes()
             try:
-                from spreadsheet_tools import create_spreadsheet_tools
-                _register_project_tools(context.registry, context.project, context.policy,
-                                        "general", context.session_id, create_spreadsheet_tools)
+                activate_created_project(context, created)
             except (ValueError, OSError) as exc:
                 return TaskResult("general", "failed", "unverified",
                                   f"Project was created, but its tools could not be prepared: {exc}", receipts)
@@ -415,6 +416,14 @@ def agent(task: str, context: Context) -> TaskResult:
     if receipts:
         text += "\n\n" + "\n".join(f"{r.name}: {r.status}: {r.content[:600]}" for r in receipts)
     return TaskResult("general", "partial", "unverified", text, receipts)
+
+
+def activate_created_project(context, created):
+    """Host-only transition after the registered, approved project-creation tool."""
+    context.project = created
+    context.registry.retire_file_scopes()
+    from spreadsheet_tools import create_spreadsheet_tools
+    _register_project_tools(context.registry, created, context.policy, "general", context.session_id, create_spreadsheet_tools)
 
 
 def inspect_git(task: str, context: Context) -> TaskResult:
@@ -443,6 +452,7 @@ def inspect_git(task: str, context: Context) -> TaskResult:
 CAPABILITIES = {
     item.name: item for item in [
         Capability("general", "General questions, writing, and bounded registered-tool use", agent),
+        Capability("delegated", "Adaptive plans and scoped specialist task trees with shared permissions", run_delegated),
         Capability("calculate", "Deterministic basic arithmetic through the Python calculator", calculate),
         Capability("propose_edit", "Prepare exact project-file replacements for separate human approval", prepare_edit),
         Capability("inspect_source", "Read-only source inspection with file/line evidence", inspect_source),
@@ -489,8 +499,11 @@ def execute(state: State):
             result = TaskResult(capability.name, "failed", "unverified",
                                 f"Task failed: {type(exc).__name__}: {exc}")
     result.receipts = list(context.registry.history)
+    if context.task_plan:
+        result.plan = context.task_plan
     proposals = list(dict.fromkeys(receipt.artifact["proposal_id"] for receipt in result.receipts
-                     if receipt.status == "succeeded" and receipt.artifact.get("kind") == "edit_proposal"))
+                     if receipt.status == "succeeded" and receipt.artifact.get("kind") == "edit_proposal"
+                     and getattr(context.policy.permission_gate, "cancelled", False) is not True))
     if proposals:
         from editing import create_review
         reviews = []
@@ -500,9 +513,17 @@ def execute(state: State):
             except ValueError as exc:
                 result.text += f"\nProposal {proposal_id}: review unavailable: {exc}"
         if len(reviews) == len(proposals):
+            planned_responses = result.text if result.plan else ""
             result.reviews = reviews
             result.status, result.verification = "needs_approval", "proposal"
             result.text = "Project files remain unchanged. Review each complete diff before approval.\n\n" + "\n\n".join(review.text for review in reviews)
+            if planned_responses:
+                result.text = "Planned responses (interpretations unverified):\n" + planned_responses + "\n\n" + result.text
+            if result.plan and (result.plan.get("status") in {"partial", "blocked", "needs_input"}
+                                or any(goal["status"] == "pending" for goal in result.plan.get("goals", []))):
+                result.text += "\n\nSome planned deliverables remain unfinished; approval applies only to the displayed changes."
+            if result.plan.get("question") and result.plan["question"] not in planned_responses:
+                result.text += "\n\n" + result.plan["question"]
         else:
             result.status, result.verification = "failed", "unverified"
     result.diagnostics = list(context.diagnostics)
@@ -528,20 +549,23 @@ def _register_project_tools(registry, project, policy, requested, session_id,
             registry.register(selected, Effect.PROJECT_READ, root)
         for selected in create_discovery_tools(root, registered_resources=project.get("resources", [])):
             registry.register(selected, Effect.PROJECT_READ, root)
-        if project.get("id") is not None and requested in {"propose_edit", "general"}:
+        if project.get("id") is not None and requested in {"propose_edit", "general", "delegated"}:
             from edit_tools import create_edit_tools
             for selected in create_edit_tools(project["id"], session_id,
                                                evidence_resolver=registry.source_observations):
+                selected = selected.model_copy(update={"metadata": {**(selected.metadata or {}), "delegation_outcome": "proposal"}})
                 registry.register(selected, Effect.PROJECT_READ, root)
-        if project.get("id") is not None and requested in {"propose_spreadsheet_table", "general"}:
+        if project.get("id") is not None and requested in {"propose_spreadsheet_table", "general", "delegated"}:
             from spreadsheet_editing import create_spreadsheet_edit_tools
             for selected in create_spreadsheet_edit_tools(project["id"], session_id):
+                selected = selected.model_copy(update={"metadata": {**(selected.metadata or {}), "delegation_outcome": "proposal"}})
                 registry.register(selected, Effect.PROJECT_READ, root)
-        if project.get("id") is not None and requested == "general":
+        if project.get("id") is not None and requested in {"general", "delegated"}:
             from workbook_changes import create_workbook_edit_tools, create_new_workbook_tool
             workbook_tools = create_workbook_edit_tools(project["id"], session_id)
             workbook_tools.append(create_new_workbook_tool(project["id"], session_id))
             for selected in workbook_tools:
+                selected = selected.model_copy(update={"metadata": {**(selected.metadata or {}), "delegation_outcome": "proposal"}})
                 registry.register(selected, Effect.PROJECT_READ, root)
         if spreadsheet_factory:
             for selected in spreadsheet_factory(root):

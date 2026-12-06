@@ -66,3 +66,4 @@ class TaskResult:
     tool_calls: int = 0
     reviews: list[EditReview] = field(default_factory=list, repr=False)
     diagnostics: list[ModelDiagnostic] = field(default_factory=list)
+    plan: dict = field(default_factory=dict)
