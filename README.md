@@ -46,7 +46,7 @@ flowchart TB
     Context <--> Adapter
 
     Coordinator <--> Adapter[Semantic action selection and typed arguments]
-    Adapter -->|Complex task| Delegation[Adaptive planner and scoped specialist task tree]
+    Adapter -->|Complex task| Delegation[Interpret requested outcomes, plan and run scoped workers]
     Delegation <--> TaskState[Persistent goals, dependencies and evidence links]
     Delegation --> Registry
     Adapter <--> Ollama[Ollama: local Qwen3 4B]

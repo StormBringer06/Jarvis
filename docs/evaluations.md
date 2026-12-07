@@ -163,3 +163,7 @@ share the existing model budget; a withheld proposal is not a completed edit.
 
 The [scoped recovery follow-up](recovery.md) compares full failure packets and
 pending-goal replacement against the preceding runtime, at matched budgets.
+
+The [intent/assumption follow-up](intent-and-assumptions.md) tests independent
+interpretation before planning, supplied operations without speculative quotation
+prerequisites, and matched simple/complex cases at the existing budgets.

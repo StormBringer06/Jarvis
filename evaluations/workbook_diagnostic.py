@@ -72,6 +72,8 @@ def worker(args):
                 from proposal_review import ProposalReviewer
                 stack.enter_context(patch.object(ProposalReviewer, "call", traced(ProposalReviewer.call)))
             if args.mode == "controlled":
+                if hasattr(Delegation, "extract_goals"):
+                    stack.enter_context(patch.object(Delegation, "extract_goals", return_value=(allocation()["goals"], "", False)))
                 with patch.object(Delegation, "plan", plan), patch.object(Delegation, "check_goals", accepted):
                     result = run_case("spreadsheet_edit", "non_reasoning", args.repetition, args.seed, Path(directory), configure_fixture=configure)
             else:

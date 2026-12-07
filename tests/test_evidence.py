@@ -105,7 +105,9 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(record["source_observation"]["complete"])
         self.assertTrue(record["evidence_visibility"]["excerpt_truncated"])
         self.assertEqual(record["evidence_visibility"]["visible_characters"], 15)
-        self.assertNotIn("1250", record["content"])
+        # Timestamps/IDs in the provenance header may coincidentally contain
+        # these digits. The assertion concerns the visible document body.
+        self.assertNotIn("1250", record["content"].split("\n", 1)[1])
         self.assertEqual(receipt.content, receipt.message().content)
 
     def test_repeated_read_can_refresh_changed_source(self):

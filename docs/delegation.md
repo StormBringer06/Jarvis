@@ -14,11 +14,9 @@ process. Adding workers does not multiply permissions or create model weights.
 flowchart TD
     Request[Request and selected scope] --> Decision[Existing semantic action decision]
     Decision -->|Simple| Direct[Direct answer or existing tool loop]
-    Decision -->|Delegate| Planner[Planner: deliverables and dependencies]
-    Planner --> GoalCheck[Check requested outcomes: unverified model judgement]
-    GoalCheck -->|Accept| State[Host-owned task tree and goal state]
-    GoalCheck -->|Revise goals and discard old tasks| Replan[Fresh tasks against corrected fixed goals]
-    Replan --> State
+    Decision -->|Delegate| GoalCheck[Interpret requested outcomes: unverified model judgement]
+    GoalCheck -->|Valid contracts| Planner[Plan tasks and tentative assumptions]
+    Planner --> State[Host-owned task tree and goal state]
     GoalCheck -->|Genuine ambiguity| Question[Ask the user before execution]
     State --> Scheduler[Dependency scheduler]
     Scheduler --> Worker[Scoped specialist worker]
@@ -40,31 +38,36 @@ flowchart TD
 
 ## Plans and completion
 
+[Requested outcomes and assumptions](intent-and-assumptions.md) now have separate
+roles. Interpretation precedes planning; advisory prerequisites cannot become
+new source/quotation requirements. The root can supersede assumptions concerning
+pending work while retaining completed results. Source-derived content keeps its
+source/fact checks, while fully supplied changes are checked against actual
+candidate bytes. Argument-generation calls do not speculate about future results.
+
 `delegation.py` owns the dynamic task tree inside the coordinator's delegated
 capability. The outer LangGraph still routes capabilities; the task tree is a
 host scheduler rather than a fixed LangGraph pipeline for each business task.
 
-A root plan declares deliverables, optional scoped relative paths, source
-requirements, source freshness and labels for requested literal facts. Accepted
-root goals cannot be dropped or weakened by a child or repair. Before they freeze,
-a separate local structured call checks the proposed deliverables against the
-original request and relevant scoped conversation. It distinguishes answering,
-gathering evidence and preparing changes, and can accept the draft, replace the
-complete goal set or request clarification. A revision discards the old tasks
-and generates a fresh plan against the corrected fixed goals. The check also
-reviews a planner's proposed clarification, which need not represent genuine
-ambiguity. It has no execution or approval authority.
+The existing local goal-check call first interprets deliverables, optional scoped
+relative paths, source requirements, source freshness and requested literal facts
+from the original request and relevant scoped conversation. It receives no planner
+draft. It distinguishes answering, gathering evidence and preparing changes, or
+requests clarification for genuine ambiguity. Valid outcomes freeze before task
+planning; a child or repair cannot drop or weaken them. Interpretation has no
+execution or approval authority.
 
 This check judges outcomes rather than prescribing a sequence of tools. It uses
-LLM interpretation, not request phrases. Both the planner and checker can still
-misunderstand intent; agreement between calls is not independent verification.
-The saved plan records the check's decision, brief note, proposed goals and an
+LLM interpretation, not request phrases. Interpretation can still misunderstand
+intent; a valid contract is not independent verification of correctness.
+The saved plan records the check's decision, brief note, interpreted goals and an
 explicit unverified marker. It contains no private reasoning. Relative paths,
 distinct goal IDs and every normal execution/permission contract still apply.
 
-Accepted outcomes cost one additional model call; revised outcomes also need a
-fresh task-planning call. These consume the same shared budget, including when a
-caller sets a smaller limit. The step runs only on entry to delegated planning,
+Normal interpretation and planning use two initial model calls, as did the
+previous accepted-plan path. An invalid contract permits one bounded correction
+attempt. All calls consume the same shared budget, including when a caller sets
+a smaller limit. Interpretation runs only on entry to delegated planning,
 not for Instant/direct requests or every child/recovery plan. Later repairs
 retain the accepted root goals.
 

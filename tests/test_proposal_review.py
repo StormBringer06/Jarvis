@@ -143,6 +143,18 @@ class ProposalReviewTests(unittest.TestCase):
         self.assertFalse((self.folder / "note.md").exists())
         self.assertIn("friendly tone", str(model.messages[1]))
 
+    def test_followup_review_binds_the_saved_user_task_field(self):
+        requirements = workbook_requirements()
+        for item in requirements["checks"]:
+            item["source_id"] = "previous_1"
+        model = ReviewModel([action("propose_workbook_changes", workbook_args())], requirements)
+        result = self.run_model(model, "Do it", conversation=[dict(task=REQUEST, result="Unverified assistant suggestion",
+            status="answered", verification="unverified")])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual(len(result.reviews), 1)
+        self.assertEqual(self.path.read_bytes(), self.before)
+        self.assertIn(REQUEST, str(model.calls[0][1]))
+
     def test_new_evidence_can_reopen_an_identical_candidate_for_criticism(self):
         (self.folder / "notes.txt").write_text("Owner: Priya", encoding="utf-8")
         arguments = dict(relative_path="report.md", content="Owner: Priya", content_basis="generated", source_observations=[])

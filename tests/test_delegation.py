@@ -1,5 +1,6 @@
 """Real host execution boundaries for adaptive plans, without model inference."""
 import json
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -54,6 +55,10 @@ def composed(stage, schema, instruction, request, references):
 
 class ScriptedModel:
     def __init__(self, replies, delegate=False, goal_reviews=None):
+        replies = list(replies)
+        # Scenarios declare intended outcomes alongside the first task script.
+        # The runtime now asks for intent before asking for those tasks.
+        self.initial_goals = deepcopy(replies[0].get("goals", [])) if replies and isinstance(replies[0], dict) else []
         self.replies, self.calls, self.delegate = iter(replies), [], delegate
         self.goal_reviews = iter(goal_reviews) if goal_reviews is not None else None
 
@@ -66,8 +71,10 @@ class ScriptedModel:
     def structured_task(self, stage, schema, instruction, request, references, **options):
         self.calls.append((stage, schema, instruction, request, references))
         reply = (next(self.goal_reviews) if self.goal_reviews is not None else
-            dict(decision="accept", goals=[], question="", note="Fixture outcomes accepted")) if stage == "goal_check" else next(self.replies)
+            dict(decision="accept", goals=self.initial_goals, question="", note="Fixture requested outcomes")) if stage == "goal_check" else next(self.replies)
         value = reply(stage, schema, instruction, request, references) if callable(reply) else reply
+        if stage == "planning" and not callable(reply) and "goals" not in schema["properties"] and isinstance(value, dict) and "goals" in value:
+            value = {key: item for key, item in value.items() if key != "goals"}
         return AIMessage(content=json.dumps(value))
 
 
@@ -94,8 +101,8 @@ class DelegationTests(unittest.TestCase):
         self.policy = Policy(workspace_read=False, project_read_roots=frozenset([str(self.folder)]))
         # Existing tests isolate execution/recovery after accepted outcomes.
         # Goal-check integration tests below restore the real host step.
-        self.goal_check_patch = patch("delegation.Delegation.check_goals",
-            lambda checker, proposal, allowed: (proposal["goals"], proposal["clarification"], False))
+        self.goal_check_patch = patch("delegation.Delegation.extract_goals",
+            lambda checker, allowed: (deepcopy(checker.context.model.initial_goals), "", False))
         self.goal_check_patch.start()
         self.addCleanup(self.goal_check_patch.stop)
 
@@ -633,7 +640,7 @@ class DelegationTests(unittest.TestCase):
             project=self.project, policy=self.policy, effort="delegate", session_id=self.session_id)
         self.assertEqual(result.status, "answered", result.text)
         self.assertEqual((result.model_calls, result.tool_calls), (4, 1))
-        self.assertEqual([call[0] for call in model.calls], ["planning", "goal_check", "worker_arguments", "worker_reasoning"])
+        self.assertEqual([call[0] for call in model.calls], ["goal_check", "planning", "worker_arguments", "worker_reasoning"])
 
     def test_failed_tool_result_never_becomes_a_completed_answer(self):
         missing = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(relative_path="missing.txt"))
@@ -719,11 +726,11 @@ class DelegationTests(unittest.TestCase):
             dict(status="result", text="Unverified answer", facts=[], source_observations=[])])
         result = run_task("Answer the question", model, capability="delegated", policy=self.policy)
         self.assertEqual(result.model_calls, 3)
-        self.assertEqual([call[0] for call in model.calls], ["planning", "goal_check", "worker_reasoning"])
+        self.assertEqual([call[0] for call in model.calls], ["goal_check", "planning", "worker_reasoning"])
         self.assertTrue(result.plan["goal_check"]["unverified"])
         self.assertEqual(result.plan["goal_check"]["decision"], "accept")
 
-    def test_goal_check_replaces_wrong_answer_goal_and_discards_old_tasks(self):
+    def test_interpreted_file_outcome_rejects_wrong_answer_allocation(self):
         self.goal_check_patch.stop()
         wrong = goal("explanation", "answer", "", False, ())
         corrected = goal(sources=False, facts=())
@@ -753,20 +760,44 @@ class DelegationTests(unittest.TestCase):
             question="Which of the two destination files should I update?", note="Destination is ambiguous")])
         result = run_task("Update it", model, project=self.project, policy=self.policy, effort="delegate")
         self.assertEqual(result.status, "needs_input")
-        self.assertEqual((result.model_calls, result.tool_calls), (2, 0))
+        self.assertEqual((result.model_calls, result.tool_calls), (1, 0))
         self.assertIn("Which of the two", result.text)
         self.assertFalse(result.plan["nodes"])
 
-    def test_goal_check_can_resolve_an_unnecessary_planner_question(self):
+    def test_request_interpretation_precedes_planning_without_a_draft(self):
         self.goal_check_patch.stop()
         answer = goal("answer", "answer", "", False, ())
-        model = ScriptedModel([dict(goals=[], tasks=[], clarification="What should I answer?"),
-            dict(tasks=[task("answer", produces=["answer"])], clarification=""),
-            dict(status="result", text="The requested answer", facts=[], source_observations=[])],
-            goal_reviews=[dict(decision="revise", goals=[answer], question="", note="The original request already specifies the answer")])
+        def interpret(stage, schema, instruction, request, references):
+            self.assertEqual([call[0] for call in model.calls], ["goal_check"])
+            self.assertFalse(any(record["role"] == "proposed_outcomes" for record in references))
+            return dict(decision="accept", goals=[answer], question="", note="Requested outcome")
+        model = ScriptedModel([plan([answer], [task("answer", produces=["answer"])]),
+            dict(status="result", text="The requested answer", facts=[], source_observations=[])], goal_reviews=[interpret])
         result = run_task("Give a short explanation", model, policy=self.policy, effort="delegate")
         self.assertEqual(result.status, "answered", result.text)
-        self.assertEqual(result.model_calls, 4)
+        self.assertEqual(result.model_calls, 3)
+
+    def test_duplicate_file_contracts_are_corrected_before_any_task_is_planned(self):
+        self.goal_check_patch.stop()
+        first = goal("value", path="report.md", sources=False, facts=())
+        duplicate = {**first, "id": "format"}
+        combined = {**first, "id": "combined"}
+        def corrected(stage, schema, instruction, request, references):
+            feedback = json.loads(next(item["content"] for item in references if item["role"] == "intent_validation_feedback"))
+            self.assertEqual(feedback["code"], "duplicate_outcomes")
+            self.assertEqual([call[0] for call in model.calls], ["goal_check", "goal_check"])
+            return dict(decision="accept", goals=[combined], question="", note="One output artefact")
+        prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
+            relative_path="report.md", content="Hello and World", content_basis="user_supplied", source_observations=[]))
+        model = ScriptedModel([plan([combined], [task("write", "tool", "propose_new_text_file", produces=["combined"])]), prepared],
+            goal_reviews=[dict(decision="accept", goals=[first, duplicate], question="", note="Two parameter labels"), corrected])
+        result = run_task("Create report.md containing Hello and World", model, project=self.project, policy=self.policy,
+            effort="delegate", budget=Budget(max_models=6), session_id=self.session_id)
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual(result.plan["intent_corrections"], 1)
+        self.assertEqual(len(result.plan["goals"]), 1)
+        self.assertEqual(len(result.reviews), 1)
+        self.assertEqual(result.tool_calls, 1)
 
     def test_invalid_corrected_path_cannot_reach_execution(self):
         self.goal_check_patch.stop()
@@ -793,6 +824,113 @@ class DelegationTests(unittest.TestCase):
         result = run_task("Hello", model, policy=self.policy, effort="instant")
         self.assertEqual(result.model_calls, 1)
         self.assertFalse(model.calls)
+
+    def test_tentative_read_assumption_does_not_gate_supplied_content(self):
+        initial = plan([goal(sources=False, facts=())],
+            [task("write", "tool", "propose_new_text_file", produces=["report"])])
+        initial["assumptions"] = [dict(id="preview", goal_ids=["report"], description="A source preview might be useful")]
+        prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
+            relative_path="report.md", content="Supplied content", content_basis="user_supplied", source_observations=[]))
+        result, model = self.run_model([initial, prepared])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([receipt.name for receipt in result.receipts], ["propose_new_text_file"])
+        self.assertFalse(result.plan["goals"][0]["requires_sources"])
+        self.assertEqual(result.plan["assumptions"][0]["status"], "tentative")
+
+    def test_fully_supplied_mutation_cannot_acquire_quote_prerequisites(self):
+        self.goal_check_patch.stop()
+        invalid = goal("change", path="book.xlsx", sources=False, facts=("17",))
+        model = ScriptedModel([], goal_reviews=[dict(decision="accept", goals=[invalid], question="", note="A supplied value")])
+        result = run_task("Set Data!B2 in book.xlsx to 17", model, project=self.project, policy=self.policy,
+            effort="delegate", budget=Budget(max_models=1))
+        self.assertEqual((result.model_calls, result.tool_calls), (1, 0))
+        self.assertFalse(result.reviews)
+        self.assertEqual([call[0] for call in model.calls], ["goal_check"])
+
+    def test_read_argument_phase_does_not_request_speculative_facts(self):
+        def arguments(stage, schema, instruction, request, references):
+            self.assertEqual(stage, "worker_arguments")
+            self.assertEqual(schema["anyOf"][0]["properties"]["facts"]["maxItems"], 0)
+            self.assertFalse(any(record["role"] == "tool" for record in references))
+            return read_result()
+        result, model = self.run_model([self.report_plan(), arguments, extracted, composed])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual(result.tool_calls, 2)
+
+    def test_assumption_cannot_remove_a_requested_source_requirement(self):
+        initial = plan([goal(facts=())], [task("write", "tool", "propose_new_text_file", produces=["report"])])
+        initial["assumptions"] = [dict(id="skip_sources", goal_ids=["report"], description="No source observations should be needed")]
+        result, model = self.run_model([initial, dict(action="stop", tasks=[], text="The requested sources are unavailable in this scope")],
+            budget=Budget(max_models=2))
+        self.assertEqual(result.tool_calls, 0)
+        self.assertFalse(result.reviews)
+        self.assertTrue(result.plan["goals"][0]["requires_sources"])
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+
+    def test_root_reconsiders_only_pending_branch_assumptions(self):
+        first, second = goal("first", "answer", "", False, ()), goal("second", "answer", "", False, ())
+        initial = plan([first, second], [task("first", produces=["first"]), task("second", produces=["second"])])
+        initial["assumptions"] = [dict(id="retained", goal_ids=["first"], description="First branch uses supplied information"),
+            dict(id="unneeded", goal_ids=["second"], description="Second branch might need another file")]
+        answer = lambda text: dict(status="result", text=text, facts=[], source_observations=[])
+        revised = dict(tasks=[task("remaining", produces=["second"])], assumptions=[], clarification="")
+        result, model = self.run_model([initial, answer("Completed first"),
+            dict(status="blocked", text="A file may be missing", facts=[], source_observations=[]),
+            dict(action="stop", tasks=[], text="Return the assumption to the coordinator"), revised, answer("Completed second")])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual([goal["status"] for goal in result.plan["goals"]], ["satisfied_unverified", "satisfied_unverified"])
+        self.assertEqual({item["id"]: item["status"] for item in result.plan["assumptions"]},
+            dict(retained="tentative", unneeded="superseded"))
+        self.assertIn("Completed first", result.text)
+        self.assertEqual(result.tool_calls, 0)
+
+    def test_planner_cannot_rewrite_requested_constraints(self):
+        self.goal_check_patch.stop()
+        requested = goal(facts=())
+        def illegal_plan(*args):
+            return dict(goals=[{**requested, "requires_sources": False, "minimum_sources": 0}],
+                tasks=[task("write", "tool", "propose_new_text_file", produces=["report"])], clarification="")
+        corrected_plan = dict(tasks=[task("read", "tool", "read_project_file"),
+            task("write", "tool", "propose_new_text_file", depends=["read"], produces=["report"])], clarification="")
+        model = ScriptedModel([illegal_plan, corrected_plan, read_result, composed],
+            goal_reviews=[dict(decision="accept", goals=[requested], question="", note="The user requested a source-based report")])
+        result = run_task("Prepare report.md from notes.txt", model, project=self.project, policy=self.policy,
+            capability="delegated", budget=Budget(max_models=8), session_id=self.session_id)
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertTrue(result.plan["goals"][0]["requires_sources"])
+        self.assertIn("Invalid structured result", result.plan["planning_issue"])
+        self.assertEqual([receipt.name for receipt in result.receipts], ["read_project_file", "propose_new_text_file"])
+
+    def test_prior_user_facts_remain_supplied_data_without_an_arbitrary_read(self):
+        requested = goal(sources=False)
+        initial = plan([requested], [task("write", "tool", "propose_new_text_file", produces=["report"])])
+        prior = "Create report.md. Owner: Priya. Reference: REF-735."
+        def supplied(stage, schema, instruction, request, references):
+            record = json.loads(next(item["content"] for item in references if item["role"] == "user_request"))
+            self.assertEqual(record["text"], prior)
+            return dict(status="result", text="", source_observations=[], facts=[
+                dict(label="owner", value="Priya", evidence_id=record["evidence_id"]),
+                dict(label="reference", value="REF-735", evidence_id=record["evidence_id"])],
+                arguments=dict(relative_path="report.md", content="Owner: Priya\nReference: REF-735", content_basis="user_supplied", source_observations=[]))
+        model = ScriptedModel([initial, supplied])
+        result = run_task("Do it", model, project=self.project, policy=self.policy, capability="delegated", session_id=self.session_id,
+            conversation=[dict(task=prior, result="Assistant speculation is not user data", status="answered")])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual(result.tool_calls, 1)
+        self.assertEqual(result.plan["nodes"][0]["fact_links"][0]["request_id"], "user_previous_1")
+
+    def test_assistant_speculation_cannot_be_relabelled_as_prior_user_facts(self):
+        initial = plan([goal(sources=False, facts=("owner",))],
+            [task("write", "tool", "propose_new_text_file", produces=["report"])])
+        forged = dict(status="result", text="", source_observations=[],
+            facts=[dict(label="owner", value="Priya", evidence_id="user_previous_1")],
+            arguments=dict(relative_path="report.md", content="Priya", content_basis="user_supplied", source_observations=[]))
+        model = ScriptedModel([initial, forged, dict(action="stop", tasks=[], text="No user text supports that value")])
+        result = run_task("Do it", model, project=self.project, policy=self.policy, capability="delegated", budget=Budget(max_models=3),
+            conversation=[dict(task="Explain the report format", result="Owner: Priya", status="answered")])
+        self.assertEqual(result.tool_calls, 0)
+        self.assertFalse(result.reviews)
+        self.assertEqual(result.plan["nodes"][0]["failure"]["code"], "unsupported_fact")
 
     def test_malformed_goal_check_cannot_dispatch_tools(self):
         self.goal_check_patch.stop()
@@ -1155,7 +1293,7 @@ class DelegationTests(unittest.TestCase):
         revised = dict(tasks=[task("write", "tool", "propose_workbook_changes", produces=["change"])], clarification="")
         prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(relative_path="book.xlsx",
             changes=dict(sheet_name="Data", start_cell="B2", values=[[17]], formats=[dict(cell_range="B2", number_format="0.00")])))
-        model = ScriptedModel([initial, revised, prepared], goal_reviews=[dict(decision="revise", goals=[corrected],
+        model = ScriptedModel([revised, prepared], goal_reviews=[dict(decision="revise", goals=[corrected],
             question="", note="The worksheet/cell selector is separate from the file path")])
         result = run_task("Set Data!B2 in book.xlsx to 17 with format 0.00", model, project=self.project,
             policy=self.policy, effort="delegate", session_id=self.session_id)

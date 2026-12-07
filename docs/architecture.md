@@ -37,11 +37,12 @@ reject unsuitable allocations before dispatch, and recovery distinguishes
 argument corrections from replacement tasks. Repeated failures without actual
 progress stop bounded work while preserving completed answers and unfinished
 goals; model judgements remain unverified.
-Before delegated goals become fixed, a focused local model call checks the
-requested outcomes. It can accept, correct the complete goal set and replan,
-or clarify genuine ambiguity. It cannot execute tools or approve changes, and
-its judgement remains fallible. The extra calls share the existing budget;
-Instant and other direct requests do not incur this step.
+Delegation [interprets requested outcomes before planning](intent-and-assumptions.md),
+using the existing checker independently of a workflow draft. Fixed contracts
+remain separate from tentative planning assumptions, which the root can revise
+for pending work. Normal delegation still starts with two shared-budget calls;
+invalid interpretation can receive one bounded correction. Direct requests incur
+no new stage. Interpretation is fallible and grants no execution authority.
 Answer-producing workers may use a registered tool and finish from its actual
 result inside the same logical task. The host checks completion after gathering
 the inputs, rather than requiring separate planner-created read/answer nodes.

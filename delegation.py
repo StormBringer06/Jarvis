@@ -44,12 +44,37 @@ PROFILES = {
     "review": "Check the requested requirements against actual results and evidence. Identify gaps; your judgement does not independently verify truth.",
 }
 GOAL_SCHEMA = obj(dict(id={**IDENTIFIER, "description": "Root deliverable ID. Task goal_ids refer to this exact ID."}, description=string(),
-    kind=dict(type="string", enum=["answer", "evidence", "proposal"]),
-    path={**string(240), "description": "Filesystem-relative file path only. For proposals: target file. For evidence: source file, or empty if not applicable. For answers: empty. Resource selectors such as sheet/cell/range/section belong in description and tool arguments, never appended to the file path."},
+    kind=dict(type="string", enum=["answer", "evidence", "proposal"],
+        description="proposal for ANY requested creation or modification of a file, including workbook updates; evidence for inspection or an authorised non-proposal operation such as project creation; answer for a textual reply. Preparing a file change for human approval is proposal, never evidence."),
+    path={**string(240), "pattern": r"^(?:[^/\\:][^\\:]*)?$",
+        "description": "Scope-relative filename using forward slashes; never include a drive, absolute root or project folder prefix. For proposals: target file. For evidence: source file, or empty if not applicable. For answers: empty. Sheet/cell/range/section selectors belong in description and tool arguments, never appended to path."},
     requires_sources=dict(type="boolean", description="Whether the deliverable's content depends on observed source facts, not tool-checked existence, permission or preservation preconditions."),
     minimum_sources=dict(type="integer", minimum=0, maximum=20, description="Observations needed for the content; use 0 when no source content is required."),
     freshness=dict(type="string", enum=["any", "current", "historical"]),
-    required_facts={**sequence(string(60)), "description": "Labels for exact user/tool-source content values to reproduce. Operational preconditions are not literal output facts."}))
+    required_facts={**sequence(string(60)), "description": "Labels only for exact quoted CONTENT to reproduce, otherwise []. File paths, sheet/cell addresses, formatting codes and supplied operation parameters are NOT quoted content; put those in description/tool arguments, never this list."}))
+
+
+def intent_goal_schema():
+    """Separate source-derived content from fully supplied file operations.
+
+    Supplied mutations are checked against actual candidate bytes. They do not
+    need a speculative quotation proof before a candidate exists. Source-based
+    content and text answers retain their literal-fact contracts.
+    """
+    variants = []
+    for source_based in (False, True):
+        for proposal in (False, True):
+            schema = deepcopy(GOAL_SCHEMA)
+            fields = schema["properties"]
+            fields["kind"] = dict(description=fields["kind"]["description"],
+                **(dict(const="proposal") if proposal else dict(type="string", enum=["answer", "evidence"])))
+            fields["requires_sources"] = dict(const=source_based)
+            fields["minimum_sources"] = dict(type="integer", minimum=1, maximum=20) if source_based else dict(const=0)
+            if proposal and not source_based:
+                fields["required_facts"] = dict(type="array", items=string(60), maxItems=0,
+                    description="Fully supplied file changes use the original request and actual candidate checks, not a pre-execution quotation step.")
+            variants.append(schema)
+    return dict(anyOf=variants)
 
 
 def task_schema(tools, goals=None):
@@ -70,7 +95,13 @@ def plan_schema(tools, goals=None):
     fields = dict(tasks=sequence(task_schema(tools, goals), 12), clarification=string(500))
     if goals is None:
         fields = dict(goals=sequence(GOAL_SCHEMA, 12), **fields)
-    return obj(fields)
+    schema = obj(fields)
+    # Optional for stored/scripted plans; current model instructions request a
+    # complete advisory list. These descriptions never become execution gates.
+    identifiers = dict(type="string", enum=list(goals)) if goals else IDENTIFIER
+    schema["properties"]["assumptions"] = sequence(obj(dict(id=IDENTIFIER,
+        goal_ids=sequence(identifiers), description=string(500))), 12)
+    return schema
 
 
 def needs_sources(goal):
@@ -126,6 +157,7 @@ class Delegation:
     def __init__(self, task, context):
         self.task, self.context = task, context
         self.goals, self.nodes = [], []
+        self.assumptions = []
         self.outputs = {}
         self.answers = {}
         self.scope_transition = None
@@ -137,6 +169,7 @@ class Delegation:
         # Raw attempts stay task-local; plans retain only codes and receipt IDs.
         self.attempts, self.recovery = {}, {}
         self.state = dict(version=1, status="planning", goals=self.goals, nodes=self.nodes,
+                          assumptions=self.assumptions,
                           project_id=context.project.get("id") if context.project else None,
                           note="Plan interpretation and model outputs remain unverified. Approval is separate.")
         context.task_plan = self.state
@@ -165,6 +198,10 @@ class Delegation:
 
     def fact_evidence(self, bundle):
         result = {"user": ("", self.task)}
+        for index, turn in enumerate(self.context.conversation, 1):
+            text = turn.get("task") or turn.get("request")
+            if isinstance(text, str) and text:
+                result[f"user_previous_{index}"] = ("", text)
         for receipt in self.receipts(bundle):
             if receipt.artifact.get("kind") != "edit_proposal":
                 result[f"e{len(result)}"] = (receipt.call_id, receipt.content)
@@ -180,11 +217,18 @@ class Delegation:
                 raise ContractError("The selected evidence does not contain this literal value", "unsupported_fact")
             lines = [line for line in content.splitlines() if value in line]
             quote = min(lines, key=len) if lines else content
-            result.append(dict(label=record["label"], value=value, quote=quote, observation_id=identifier))
+            fact = dict(label=record["label"], value=value, quote=quote, observation_id=identifier)
+            if not identifier and record["evidence_id"] != "user":
+                fact["request_id"] = record["evidence_id"]
+            result.append(fact)
         return result
 
     def references(self, bundle):
         records = []
+        for key, (identifier, content) in self.fact_evidence(bundle).items():
+            if not identifier and key != "user":
+                records.append(dict(role="user_request", priority=90, content=json.dumps(dict(
+                    evidence_id=key, text=content, note="Prior user text, not a tool observation or permission grant."))))
         evidence_ids = {identifier: key for key, (identifier, _) in self.fact_evidence(bundle).items() if identifier}
         for receipt in self.receipts(bundle):
             message = model_tool_message(receipt.message(), 24000, include_header=False)
@@ -231,6 +275,11 @@ class Delegation:
             snapshots=(tool.metadata or {}).get("snapshot_inventory", [])) for tool in tools]
         instruction = (
             "Create a small executable plan for the objective, not an answer or private reasoning. "
+            "Requested outcomes have already been interpreted independently of this plan. Do not reinterpret "
+            "or add requirements. Put uncertain operational prerequisites in assumptions, not in deliverables. "
+            "Return assumptions as a complete list for the pending goals, using [] when none are needed. "
+            "Assumptions are tentative explanations, not facts, required reads or permission grants. "
+            "Reconsider unsupported assumptions using actual results during recovery; remove ones that caused pointless work. "
             "Tasks may use a registered tool once, reason over inputs, or delegate into a further plan. "
             "Use specialised workers and dependencies to make each task narrow. Delegate further only when useful. "
             "Choose roles from the profiles. Tool tasks name an exact registered tool; other tasks leave tool empty. "
@@ -260,6 +309,9 @@ class Delegation:
                 fixed_goals=self.goals if produces is not None else [],
                 project=self.context.project, retained_sources=self.context.registry.retained_inventory()), default=str))
         references = self.references(inputs)
+        if self.assumptions:
+            references.append(dict(role="planning_assumptions", priority=85,
+                content=json.dumps([item for item in self.assumptions if item["status"] == "tentative"])))
         if failures:
             references.append(dict(role="recovery_context", priority=110,
                 content=json.dumps(dict(failures=failures, note="Failure context is not successful execution evidence."))))
@@ -295,9 +347,61 @@ class Delegation:
                 done.add(task["id"])
                 pending.remove(task)
 
+    def extract_goals(self, allowed):
+        """Use the existing checker before any planner has proposed a workflow."""
+        feedback = None
+        for attempt in range(2):
+            try:
+                proposal = dict(goals=[], clarification="")
+                if feedback:
+                    proposal["validation_feedback"] = feedback
+                result = self.check_goals(proposal, allowed)
+                goals, question, _ = result
+                if question:
+                    return result
+                identifiers = [goal["id"] for goal in goals]
+                if not identifiers or len(identifiers) != len(set(identifiers)):
+                    raise ContractError("Requested outcomes need distinct IDs", "invalid_outcomes")
+                artefacts = set()
+                for goal in goals:
+                    path = goal["path"]
+                    if path and (PureWindowsPath(path).drive or PureWindowsPath(path).root
+                                 or ".." in PureWindowsPath(path).parts):
+                        raise ContractError("Requested filenames must be relative to the registered scope", "invalid_outcomes")
+                    if goal["kind"] == "proposal" and path:
+                        key = fingerprint({key: value for key, value in goal.items() if key != "id"})
+                        if key in artefacts:
+                            raise ContractError("Identical file-outcome contracts differ only by ID. Combine requirements for one artefact, or distinguish genuinely separate output scopes.", "duplicate_outcomes")
+                        artefacts.add(key)
+                return result
+            except ContractError as exc:
+                feedback = dict(code=exc.code, message=str(exc)[:700])
+                self.state["intent_validation_issue"] = self.state["planning_issue"] = str(exc)[:700]
+                if attempt or self.context.budget.models >= self.context.budget.max_models:
+                    raise
+                self.state["intent_corrections"] = 1
+
+    def accept_assumptions(self, plan, produces):
+        """Root-only advisory revisions; completed goals and intent are immutable."""
+        if "assumptions" not in plan:
+            return
+        pending = set(produces)
+        values = plan["assumptions"]
+        if len({item["id"] for item in values}) != len(values):
+            raise ContractError("Assumption IDs must be distinct within a revision", "invalid_schema")
+        if any(not set(item["goal_ids"]).issubset(pending) for item in values):
+            raise ContractError("Assumptions may refer only to pending outcomes", "invalid_schema")
+        for item in self.assumptions:
+            if item["status"] == "tentative" and (not item["goal_ids"] or set(item["goal_ids"]) & pending):
+                item["status"] = "superseded"
+        revision = self.state.get("assumption_revisions", 0) + 1
+        self.state["assumption_revisions"] = revision
+        self.assumptions.extend({**deepcopy(item), "revision": revision, "status": "tentative"} for item in values)
+
     def check_goals(self, proposal, allowed):
         """Review requested outcomes before freezing them; never approve execution."""
         empty = dict(type="array", items=GOAL_SCHEMA, maxItems=0)
+        extracting = not proposal["goals"]
         common = dict(note=string(500))
         schema = dict(anyOf=[
             obj(dict(**common, decision=dict(const="accept"), goals=empty, question=dict(const=""))),
@@ -305,29 +409,51 @@ class Delegation:
                 goals={**sequence(GOAL_SCHEMA, 12), "minItems": 1}, question=dict(const=""))),
             obj(dict(**common, decision=dict(const="clarify"), goals=empty,
                 question=dict(type="string", minLength=1, maxLength=500)))])
-        references = [dict(role="proposed_outcomes", content=json.dumps(dict(
+        if extracting:
+            schema["anyOf"] = [obj(dict(**common, decision=dict(type="string", enum=["accept", "revise"]),
+                goals={**sequence(intent_goal_schema(), 12), "minItems": 1}, question=dict(const=""))), schema["anyOf"][-1]]
+        references = [] if extracting else [dict(role="proposed_outcomes", content=json.dumps(dict(
             goals=proposal["goals"], question=proposal["clarification"])))]
+        if extracting and proposal.get("validation_feedback"):
+            references.append(dict(role="intent_validation_feedback", priority=110,
+                content=json.dumps(proposal["validation_feedback"])))
         for turn in self.context.conversation:
             references.append(dict(role="earlier_conversation", content=json.dumps(
                 {key: turn.get(key) for key in ("task", "result", "status")}, default=str)))
         result = self.call("goal_check", schema,
-            "Check ONLY whether the proposed deliverables capture the user's intended outcomes. "
+            ("Interpret the user's requested outcomes directly, before any execution plan exists. "
+             "Return the complete outcome set independently of possible tools, subtasks or prerequisites. "
+             if extracting else "Check ONLY whether the proposed deliverables capture the user's intended outcomes. ") +
             "The original request and relevant conversation define intent; the proposed outcomes are fallible. "
             "Do not plan tasks, execute tools, answer the request, or approve anything. "
             "Distinguish an answer, actual evidence gathering, and preparing a file/workbook change for separate approval. "
             "A request to change an artefact needs a proposal goal, not merely an explanation of how to change it. "
             "Keep every independently requested outcome; remove invented requirements or outputs. "
+            "Group constraints for one output artefact into one proposal goal, describing all requested changes. "
+            "Individual value, formatting and preservation parameters are not separate deliverables. "
+            "The planner can still split execution into specialised tasks. Do not duplicate identical file outcomes. "
             "Do not turn supplied text or creative content into an external-source requirement. "
             "Required_facts are literal content to reproduce, not operational conditions to prove. "
             "Target existence, access and preservation are checked by registered tools with their normal permissions; "
             "do not invent a separate source-content requirement for those checks when the requested values are supplied. "
             "Keep source requirements when the requested content really depends on observed data, or evidence is itself requested. "
+            "When all requested content or operation values are supplied, requires_sources is false and minimum_sources is 0. "
+            "A positive minimum_sources is a genuine observation requirement, even if requires_sources is false; "
+            "do not create that contradiction for supplied content. "
             "Literal required_facts are exact values to preserve from supplied/observed evidence, not every general-knowledge claim. "
+            "Tool parameter names, target addresses, formatting codes and routine validation conditions are not "
+            "quoted-content requirements. Put requested operation values in the description; the typed tool "
+            "contract and candidate review check those. Use required_facts only for exact content the user "
+            "needs reproduced, not labels invented to describe an implementation step. "
+            "A fully supplied file change has no pre-execution quotation requirement: required_facts=[]; "
+            "the original request and candidate review check its supplied values. Source-derived content still "
+            "needs real observations and exact source values where requested. "
             "Freshness alone need not require a source. Use a relative scoped path for a known artefact. "
             "Check that path is only the filesystem file path. Keep resource selectors such as worksheet names, "
             "cell/range addresses and document sections in the description/tool arguments, not appended to path. "
-            "Accept only a complete suitable set, returning goals=[] and question empty. "
-            "Revise by returning the complete corrected goal set; it replaces the draft before goals freeze. "
+            + ("Accept by returning the complete requested goals and an empty question. " if extracting else
+             "Accept only a complete suitable set, returning goals=[] and question empty. "
+             "Revise by returning the complete corrected goal set; it replaces the draft before goals freeze. ") +
             "Clarify only a genuine ambiguity that the request/conversation and available tools cannot resolve. "
             "Permission requests, unread files and routine tool choices are not reasons to ask the user to restate the task. "
             "A proposed question is not evidence of ambiguity. If its answer is already available, revise instead. "
@@ -336,9 +462,10 @@ class Delegation:
                 description=tool.description[:160], outcome=(tool.metadata or {}).get("delegation_outcome"))
                 for tool in self.available(allowed)]), default=str), self.task, references)
         self.state["goal_check"] = dict(decision=result["decision"], note=result["note"],
+            phase="request_interpretation" if extracting else "draft_review",
             proposed_goals=deepcopy(proposal["goals"]), unverified=True)
         self.publish()
-        return (result["goals"] if result["decision"] == "revise" else proposal["goals"],
+        return (result["goals"] if extracting or result["decision"] == "revise" else proposal["goals"],
                 result["question"], result["decision"] == "revise")
 
     def add_nodes(self, tasks, parent, allowed, produces, owner=None):
@@ -450,7 +577,10 @@ class Delegation:
         receipts = {receipt.call_id: receipt.content for receipt in self.receipts(inputs)}
         links = []
         for fact in facts:
-            source = receipts.get(fact["observation_id"]) if fact["observation_id"] else self.task
+            request_id = fact.get("request_id", "user")
+            request = self.fact_evidence(inputs).get(request_id)
+            source = (receipts.get(fact["observation_id"]) if fact["observation_id"] else
+                request[1] if request and not request[0] else None)
             if source is None or not fact["quote"] or fact["quote"] not in source:
                 raise ContractError("A fact needs an exact quote from supplied text or an available successful receipt")
             if not fact["value"] or fact["value"] not in fact["quote"]:
@@ -458,6 +588,8 @@ class Delegation:
             links.append(dict(label=fact["label"], receipt_id=fact["observation_id"],
                 quote_start=source.find(fact["quote"]), quote_length=len(fact["quote"]),
                 value_start=fact["quote"].find(fact["value"]), value_length=len(fact["value"])))
+            if "request_id" in fact:
+                links[-1]["request_id"] = request_id
         return links
 
     def validate_sources(self, goals, source_ids, inputs):
@@ -666,7 +798,8 @@ class Delegation:
         instruction += ("\nFor each new literal fact choose an evidence_id and copy its value exactly. "
             "evidence_id=user refers only to the original request, not the subtask or planner's paraphrase. "
             "Tool records identify their own evidence_id. The host derives the supporting quote; do not copy quotes or invent evidence.\n"
-            + json.dumps({key: identifier or "Original user request" for key, (identifier, _) in self.fact_evidence(inputs).items()}))
+            + json.dumps({key: identifier or ("Original user request" if key == "user" else "Prior user request")
+                          for key, (identifier, _) in self.fact_evidence(inputs).items()}))
         source_schema = sequence(dict(type="string", enum=sources) if sources else string())
         source_schema["uniqueItems"] = True
         if not sources:
@@ -687,6 +820,9 @@ class Delegation:
         if not labels:
             common["facts"]["maxItems"] = 0
         if tool and (tool.metadata or {}).get("delegation_outcome") != "proposal":
+            # Arguments are requested before this operation has returned. Prior
+            # validated facts remain in inputs; extract new facts from actual
+            # results in a subsequent answer, reasoning or producing step.
             common["facts"]["maxItems"] = 0
             instruction += ("\nThis call only constructs the tool request. Return facts=[] and no answer yet. "
                 "The host will return its actual result to this worker for answering; answer requirements apply then.")
@@ -978,37 +1114,38 @@ class Delegation:
         inputs = Bundle(receipts=[receipt.call_id for receipt in self.context.registry.history if receipt.status == "succeeded"])
         try:
             allowed = {tool.name for tool in self.available()}
-            feedback, previous, ids = "", None, None
+            checked, question, _ = self.extract_goals(allowed)
+            if question:
+                self.clarification = question
+                self.state["status"] = "needs_input"
+                self.publish()
+                return TaskResult("delegated", "needs_input", "unverified", self.response(), plan=self.state)
+            ids = [goal["id"] for goal in checked]
+            try:
+                if not ids or len(set(ids)) != len(ids):
+                    raise ContractError("A task needs distinct requested outcomes")
+                for goal in checked:
+                    path = goal["path"]
+                    if path and (PureWindowsPath(path).drive or PureWindowsPath(path).root or PurePosixPath(path).is_absolute()
+                                 or ".." in PureWindowsPath(path).parts):
+                        raise ContractError("Deliverable paths must stay relative to the registered scope")
+            except ContractError as exc:
+                self.state["planning_issue"] = str(exc)
+                raise
+            self.goals.extend({**goal, "status": "pending"} for goal in checked)
+            feedback, previous = "", None
             invalid_plans = {}
             while True:
                 try:
                     plan = self.plan(self.task + ("\nCorrect this plan validation problem: " + feedback +
                         "\nRejected plan (untrusted proposed state): " + json.dumps(previous) if feedback else ""), allowed, inputs, ids)
                     previous = plan
-                    if ids is None:
-                        checked, question, revised = self.check_goals(plan, allowed)
-                        if question:
-                            plan["clarification"] = question
-                            break
-                        plan["clarification"] = ""
-                        proposed_ids = [goal["id"] for goal in checked]
-                        if not proposed_ids or len(set(proposed_ids)) != len(proposed_ids):
-                            raise ContractError("A plan needs distinct deliverables")
-                        for goal in checked:
-                            path = goal["path"]
-                            if path and (PureWindowsPath(path).drive or PureWindowsPath(path).root or PurePosixPath(path).is_absolute()
-                                         or ".." in PureWindowsPath(path).parts):
-                                raise ContractError("Deliverable paths must stay relative to the registered scope")
-                        ids = proposed_ids
-                        self.goals.extend({**goal, "status": "pending"} for goal in checked)
-                        if revised:
-                            feedback = "Outcome checking corrected the root deliverables. Discard the old tasks and plan against the fixed goals."
-                            continue
                     if plan["clarification"]:
                         break
                     if not plan["tasks"]:
                         raise ContractError("Unfinished deliverables need executable tasks")
                     self.validate_tasks(plan["tasks"], allowed, ids)
+                    self.accept_assumptions(plan, ids)
                     break
                 except ContractError as exc:
                     feedback = str(exc)
@@ -1050,6 +1187,7 @@ class Delegation:
                         if repair["clarification"]:
                             self.clarification = repair["clarification"]
                             break
+                        self.accept_assumptions(repair, remaining)
                         nodes = self.add_nodes(repair["tasks"], f"root/replan{self.state['root_revisions']}", allowed, remaining)
                         if not nodes:
                             break
@@ -1073,6 +1211,7 @@ class Delegation:
                             self.clarification = continued["clarification"]
                             nodes, output = [], inputs
                             break
+                        self.accept_assumptions(continued, remaining)
                         nodes = self.add_nodes(continued["tasks"], f"root/scope{self.state['scope_revisions']}", allowed, remaining)
                 unresolved = [goal for goal in self.goals if goal["status"] == "pending"]
                 unfinished = bool(unresolved) or any(node["status"] not in {"done", "review_ready"} for node in nodes)

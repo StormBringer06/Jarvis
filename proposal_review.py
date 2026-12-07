@@ -165,9 +165,12 @@ class ProposalReviewer:
         if identity in self.rejected:
             return dict(accepted=False, feedback="This unchanged candidate was already withheld: " + self.rejected[identity])
         goals = [goal for goal in self.context.task_plan.get("goals", []) if goal.get("path") == row["relative_path"]]
-        history = [turn for turn in self.context.conversation if turn.get("request")]
-        user_texts = [self.task, *[turn["request"] for turn in history]]
-        previous = {f"previous_{index}": turn["request"] for index, turn in enumerate(history, 1)}
+        # Session history uses task/result; request is retained for callers that
+        # supply context-selection records. Only user text supplies request IDs.
+        history = [turn.get("task") or turn.get("request") for turn in self.context.conversation]
+        history = [text for text in history if isinstance(text, str) and text]
+        user_texts = [self.task, *history]
+        previous = {f"previous_{index}": text for index, text in enumerate(history, 1)}
         references = [dict(role="request_context", content=json.dumps(dict(previous_user_requests=previous, current_request_id="current",
             agreed_goals=goals, branch_target=row["relative_path"],
             note="Earlier requests resolve references only; latest request governs. Goals are fallible interpretations.")))]
