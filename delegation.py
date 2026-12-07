@@ -77,18 +77,23 @@ def intent_goal_schema():
     return dict(anyOf=variants)
 
 
-def task_schema(tools, goals=None):
+def task_schema(tools, goals=None, local_ids=None):
     goal_id = dict(type="string", enum=list(goals)) if goals else IDENTIFIER
     references = sequence(goal_id)
     references["description"] = "Exact IDs from the root goals array, never intermediate outputs or task IDs. Use [] for intermediate gathering/extraction tasks."
     if goals is not None and not goals:
         references = {**references, "items": string(), "maxItems": 0}
     tool_scope = sequence(dict(type="string", enum=list(tools))) if tools else dict(type="array", items=string(), maxItems=0)
-    return obj(dict(id=IDENTIFIER, objective=string(700),
+    local_id = dict(type="string", enum=list(local_ids)) if local_ids else IDENTIFIER
+    dependencies = sequence(deepcopy(local_id))
+    if local_ids:
+        dependencies.update(uniqueItems=True,
+            description="Only sibling task IDs returned in this same replacement array. Prior, failed and parent task IDs are invalid. Successful inherited results are already available without a dependency.")
+    return obj(dict(id=deepcopy(local_id), objective=string(700),
         specialist=dict(type="string", enum=list(PROFILES)),
         kind=dict(type="string", enum=["tool", "reason", "delegate"]),
         tool=dict(type="string", enum=["", *tools]), tools=tool_scope,
-        depends_on=sequence(IDENTIFIER), goal_ids=references))
+        depends_on=dependencies, goal_ids=references))
 
 
 def plan_schema(tools, goals=None):
@@ -520,6 +525,9 @@ class Delegation:
         if receipt:
             packet["observed_result"] = dict(status=receipt.status, content=bounded(receipt.content, 4000),
                 feedback=bounded({key: receipt.artifact[key] for key in ("error", "requirement_review") if key in receipt.artifact}, 2500))
+            review = receipt.artifact.get("requirement_review", {})
+            if review.get("differences"):
+                packet["candidate_differences"] = bounded(review["differences"], 5000)
         self.recovery[node["key"]] = packet
         node["failure"] = dict(category=packet["category"], code=code, receipt_id=packet["receipt_id"])
         return packet
@@ -991,8 +999,13 @@ class Delegation:
         remaining = [goal["id"] for goal in self.required(node) if goal["status"] == "pending"]
         structural = node.get("issue_code") in {"missing_sources", "incompatible_goal_kind", "missing_tool", "no_progress"}
         actions = ["replace", "clarify", "stop"] if structural or node.get("repeated_failures", 0) >= 2 else ["retry", "replace", "clarify", "stop"]
+        # A fresh namespace prevents references to the failed parent or old
+        # siblings. Native validation still checks returned membership/cycles.
+        occupied = {item["id"] for item in self.nodes}
+        local_ids = [f"repair_{index}" for index in range(1, len(occupied) + 13)
+                     if f"repair_{index}" not in occupied][:12]
         schema = obj(dict(action=dict(type="string", enum=actions),
-            tasks=sequence(task_schema(list(allowed), remaining), 12), text=string(500)))
+            tasks=sequence(task_schema(list(allowed), remaining, local_ids), 12), text=string(500)))
         result = self.call("replanning", schema,
             "Repair a failed subtask while retaining the original deliverables. Retry for correctable arguments, "
             "or replace with smaller dependent workers. You may gather missing information if tools permit. "
@@ -1003,6 +1016,11 @@ class Delegation:
             "unverified worker claims. A claim that a file is missing is not an observation. Correct the concrete "
             "mismatch rather than resubmitting identical arguments. Retain successful observations and completed goals. "
             "Replacement tasks may fulfil only remaining_goal_ids; do not recreate already prepared artefacts.\n"
+            "Name replacement tasks using the schema's fresh repair IDs. Dependencies refer only to tasks "
+            "returned in this same replacement array, never the failed task or earlier siblings. Inherited "
+            "successful results are already in context. Use tasks=[] for retry, clarify or stop. "
+            "Candidate differences describe withheld proposed bytes, not the current file on disk. "
+            "An unexpected change needs restoring to its original value, not adopting as a new requirement.\n"
             + json.dumps(dict(profiles=PROFILES, node=node, goals=self.requirements(node),
                 remaining_goal_ids=remaining,
                 tools=[dict(name=tool.name, description=tool.description[:200]) for tool in self.available(allowed)])),

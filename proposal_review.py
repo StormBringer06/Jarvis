@@ -79,7 +79,7 @@ def same_value(actual, expected):
     return actual == expected and (isinstance(actual, bool) == isinstance(expected, bool))
 
 
-def deterministic_checks(row, checks):
+def deterministic_differences(row, checks):
     """Predicates over actual stored bytes, never the worker's claimed arguments."""
     workbook = PurePosixPath(row["relative_path"]).suffix.casefold() == ".xlsx"
     before, after = (workbook_cells(row["before_data"]), workbook_cells(row["after_data"])) if workbook else ({}, {})
@@ -91,7 +91,9 @@ def deterministic_checks(row, checks):
         kind, sheet, cell, value = (check[key] for key in ("kind", "sheet", "cell", "value"))
         cell = cell.upper()
         detail = ""
+        actual, expected = None, value
         if kind == "path":
+            actual = row["relative_path"]
             ok = value == row["relative_path"]
         elif kind in fields:
             actual = after.get(sheet, {}).get(cell, default).get(fields[kind])
@@ -101,29 +103,43 @@ def deterministic_checks(row, checks):
         elif kind == "preserve_sheet":
             ok = (workbook and sheet in before and sheet in after
                 and json.dumps(before[sheet], sort_keys=True) == json.dumps(after[sheet], sort_keys=True))
+            expected, actual = "unchanged original sheet", dict(present=sheet in after, unchanged=ok)
         elif kind == "preserve_other_cells":
             ok = workbook and set(before) == set(after)
             unexpected = []
-            for name in set(before) | set(after):
-                for address in set(before.get(name, {})) | set(after.get(name, {})):
+            for name in sorted(set(before) | set(after)):
+                for address in sorted(set(before.get(name, {})) | set(after.get(name, {}))):
                     old, new = before.get(name, {}).get(address, default), after.get(name, {}).get(address, default)
                     for field in default:
                         if not same_value(old[field], new[field]) and (name, address, field) not in allowed:
                             ok = False
                             if len(unexpected) < 3:
-                                unexpected.append(f"{name}!{address}.{field}: {old[field]!r} -> {new[field]!r}")
+                                unexpected.append(dict(kind=kind, path=row["relative_path"], sheet=name,
+                                    cell=address, field=field, expected=old[field], actual=new[field],
+                                    source_id=check["source_id"], origin="withheld_candidate",
+                                    message=f"preserve_other_cells: unexpected {name}!{address}.{field}: {old[field]!r} -> {new[field]!r}"))
             if unexpected:
-                failures.append("preserve_other_cells: unexpected " + "; ".join(unexpected))
+                failures.extend(unexpected)
                 continue
+            expected, actual = sorted(before), sorted(after)
         elif kind in {"text_contains", "preserve_text"}:
             ok = not workbook and isinstance(value, str) and bool(value) and value in row["after_data"].decode("utf-8-sig")
             if kind == "preserve_text":
                 ok = ok and value in row["before_data"].decode("utf-8-sig")
+            expected, actual = dict(contains=value), dict(satisfied=ok)
         else:
             ok = False
         if not ok:
-            failures.append(f"{kind}: {sheet + '!' if sheet else ''}{cell or row['relative_path']} does not satisfy {value!r}{detail}")
+            failures.append(dict(kind=kind, path=row["relative_path"], sheet=sheet, cell=cell,
+                field=fields.get(kind, kind), expected=expected, actual=actual,
+                source_id=check["source_id"], origin="withheld_candidate",
+                message=f"{kind}: {sheet + '!' if sheet else ''}{cell or row['relative_path']} does not satisfy {value!r}{detail}"))
     return failures
+
+
+def deterministic_checks(row, checks):
+    """Human-readable compatibility view of native candidate differences."""
+    return [difference["message"] for difference in deterministic_differences(row, checks)]
 
 
 class ProposalReviewer:
@@ -198,11 +214,13 @@ class ProposalReviewer:
             validate_contract(result["checks"], user_texts)
             self.contracts[key] = deepcopy(result["checks"])
         checks = self.contracts[key]
-        failures = deterministic_checks(row, checks)
+        differences = deterministic_differences(row, checks)
+        failures = [difference["message"] for difference in differences]
         if failures:
             feedback = "; ".join(failures)[:1500]
             self.rejected[identity] = feedback
-            return dict(accepted=False, feedback=feedback, deterministic_checks=len(checks))
+            return dict(accepted=False, feedback=feedback, deterministic_checks=len(checks), differences=differences,
+                difference_coverage="Failed interpreted checks; at most three unexpected field changes per preservation check.")
         from evidence import model_tool_message
         for source in self.context.registry.history:
             if source.status == "succeeded" and source.call_id in declared and source.artifact.get("observation"):

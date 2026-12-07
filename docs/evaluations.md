@@ -167,3 +167,7 @@ pending-goal replacement against the preceding runtime, at matched budgets.
 The [intent/assumption follow-up](intent-and-assumptions.md) tests independent
 interpretation before planning, supplied operations without speculative quotation
 prerequisites, and matched simple/complex cases at the existing budgets.
+
+The [tool precision comparison](tool-recovery-precision.md) repeats the original
+edit alongside new workbook destinations and exact text replacements, using a
+common fixture runner against the preceding runtime at unchanged budgets.

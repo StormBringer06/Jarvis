@@ -5,6 +5,10 @@ together, instead of reconstructing them from a short error message. The change
 adds no model calls or specialist layers. Repair decisions still belong to the
 local model and share the existing task budgets.
 
+The [tool precision follow-up](tool-recovery-precision.md) adds typed candidate
+differences and fresh local task IDs for replacement plans, retaining these
+failure packets and the same permission/budget boundaries.
+
 ## Failure packets
 
 The host records the latest attempt for each worker, including arguments and

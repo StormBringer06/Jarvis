@@ -14,7 +14,7 @@ from capabilities import Budget, Policy, ToolRegistry, Effect
 from coordinator import Context, run_task
 from editing import create_review, approve_edit, inspect_proposal
 import memory
-from proposal_review import ProposalReviewer, VERDICT, deterministic_checks, validate_contract
+from proposal_review import ProposalReviewer, VERDICT, deterministic_checks, deterministic_differences, validate_contract
 from workbook_changes import create_workbook_edit_tools
 
 
@@ -110,6 +110,13 @@ class ProposalReviewTests(unittest.TestCase):
         self.assertIn("cell_value: Data!B2", rejected.content)
         self.assertIn("actual 4", rejected.content)
         self.assertIn("unexpected Data!A1.value", rejected.content)
+        differences = rejected.artifact["requirement_review"]["differences"]
+        target = next(item for item in differences if item["kind"] == "cell_value")
+        self.assertEqual((target["sheet"], target["cell"], target["expected"], target["actual"]),
+            ("Data", "B2", 17, 4))
+        unintended = next(item for item in differences if item["kind"] == "preserve_other_cells")
+        self.assertEqual((unintended["cell"], unintended["expected"], unintended["actual"]), ("A1", "Original", 17))
+        self.assertTrue(all(item["origin"] == "withheld_candidate" for item in differences))
         self.assertIn("withheld", str(model.messages[1]))
         self.assertEqual(tuple(self.state(rejected.artifact["proposal_id"])), ("withheld", None))
         with self.assertRaisesRegex(ValueError, "withheld"):
@@ -354,6 +361,12 @@ class ProposalReviewTests(unittest.TestCase):
             self.assertNotIn("start_cell", packet["arguments"]["value"]["changes"])
             self.assertEqual(packet["dispatch"], "returned")
             self.assertIn("unexpected Data!A1.value", packet["observed_result"]["feedback"]["value"]["requirement_review"]["feedback"])
+            self.assertTrue(packet["candidate_differences"]["complete"])
+            differences = packet["candidate_differences"]["value"]
+            mismatch = next(item for item in differences if item["kind"] == "cell_value")
+            self.assertEqual((mismatch["expected"], mismatch["actual"]), (17, 4))
+            self.assertEqual(mismatch["origin"], "withheld_candidate")
+            self.assertEqual(self.path.read_bytes(), self.before)
             return packet
         def repair(stage, schema, instruction, request, references):
             recovery_packet(references)
@@ -375,6 +388,17 @@ class ProposalReviewTests(unittest.TestCase):
         self.assertEqual(len(result.reviews), 1)
         self.assertEqual(self.path.read_bytes(), self.before)
         self.assertEqual([call[0] for call in model.calls].count("proposal_requirements"), 1)
+
+
+    def test_text_differences_identify_missing_content_without_claiming_a_disk_write(self):
+        row = dict(relative_path="summary.txt", before_data=b"Keep this line\n", after_data=b"New content\n")
+        differences = deterministic_differences(row, [check("text_contains", value="Required content"),
+            check("preserve_text", value="Keep this line")])
+        self.assertEqual(len(differences), 2)
+        self.assertEqual(differences[0]["expected"], dict(contains="Required content"))
+        self.assertEqual(differences[1]["expected"], dict(contains="Keep this line"))
+        self.assertTrue(all(item["actual"] == dict(satisfied=False) for item in differences))
+        self.assertTrue(all(item["origin"] == "withheld_candidate" for item in differences))
 
 
 if __name__ == "__main__":

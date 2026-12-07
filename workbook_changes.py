@@ -38,9 +38,10 @@ class WorksheetChanges(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     sheet_name: str = Field(min_length=1, max_length=31)
     create_sheet: bool = False
-    start_cell: str = "A1"
+    start_cell: str = Field(default="A1",
+        description="Top-left destination of the values matrix. Supply the exact requested cell for a value update; omission writes at A1. Formatting ranges and formula addresses do not position values. For one value at D6 use start_cell='D6', values=[[42]].")
     values: list[list[CellValue]] | None = Field(default=None, max_length=50,
-        description="Rectangular values written at start_cell: every row has the same width. For ordinary cell/range updates include only the requested values, without an added header/title row. Headers are required only when as_table=true. Numbers are JSON numbers, not quoted strings. Blank/formula positions use null.")
+        description="Two-dimensional row matrix written at start_cell, e.g. [[42]] for one cell; never [42]. Every row has the same width. Set start_cell explicitly for a requested destination. For ordinary updates include only requested values, without an added header/title row. Headers are required only when as_table=true. Numbers are JSON numbers, not quoted strings. Blank/formula positions use null.")
     formulas: dict[str, str] = Field(default_factory=dict,
         description="Individual A1 address to =formula. Leave these positions null in values.")
     formats: list[CellFormat] = Field(default_factory=list, max_length=20)

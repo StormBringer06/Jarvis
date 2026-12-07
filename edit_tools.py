@@ -8,7 +8,9 @@ from editing import propose_edit, propose_file_creation
 
 def create_edit_tools(project_id, session_id=None, *, evidence_resolver=None):
     @tool(response_format="content_and_artifact")
-    def propose_text_edit(relative_path: RelativePath, old_text: str, new_text: str) -> tuple:
+    def propose_text_edit(relative_path: RelativePath,
+            old_text: Annotated[str, Field(description="Exact existing UTF-8 substring to replace; it must occur once. Preserve whitespace and line breaks. Use supplied text or observed contents; never guess an unknown original.")],
+            new_text: Annotated[str, Field(description="Complete replacement for old_text only, preserving the user's exact supplied values. Text outside the matched substring remains unchanged; do not include an unrelated whole-file rewrite.")]) -> tuple:
         """Prepare one exact text replacement matching once in an existing UTF-8 project file.
 
         No project file is changed. The host will display a full diff for separate

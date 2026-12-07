@@ -61,6 +61,11 @@ only pending goals and retain completed evidence/proposals; host denial and
 budget exhaustion remain terminal boundaries. This adds context and native
 validation without another model stage or a fixed task workflow.
 
+[Tool and recovery contracts](tool-recovery-precision.md) expose workbook
+positioning defaults and exact text-replacement semantics. Native review failures
+carry typed expected/actual candidate differences. Replacement plans use fresh
+local task-ID choices; native membership/cycle checks still run before dispatch.
+
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.
 `spreadsheet_tools.py` supplies bounded read-only XLSX metadata and cell previews;

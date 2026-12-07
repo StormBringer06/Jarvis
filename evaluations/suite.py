@@ -38,7 +38,8 @@ from web_app import Job
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("knowledge", "writing", "quoted_project", "infer_switching", "discovery",
          "file_read", "historical_recall", "spreadsheet_edit", "report_creation",
-         "ambiguity", "denial", "cancellation", "report_supplied", "report_multiple_sources")
+         "ambiguity", "denial", "cancellation", "report_supplied", "report_multiple_sources",
+         "spreadsheet_targeting", "text_revision")
 PROFILES = {"automatic": None, "non_reasoning": False, "composition_direct": False}
 COMPOSITION_REASONING = {"automatic": True, "non_reasoning": True, "composition_direct": False}
 
@@ -236,6 +237,43 @@ class Fixture:
                 "What reference code was in the saved snapshot of notes.txt before it changed? Use that earlier snapshot.")[self.variant])
             return dict(code=self.code in result.text, recalled=any(r.artifact.get("retained_from")
                 and self.code in r.content for r in result.receipts), completed=result.status == "answered"), {"recall_source_1"}
+        if case == "spreadsheet_targeting":
+            from openpyxl import load_workbook
+            self.create_workbook()
+            if self.variant == 0:
+                request = ("In book.xlsx, write numeric 23.5 to Data!F7 with number format 0.00. "
+                    "Leave every other cell and worksheet unchanged.")
+                expected, number_format = {"F7": 23.5}, "0.00"
+            else:
+                request = ("Put the numeric matrix [[2,5],[7,11]] into Data!C4:D5 in book.xlsx. "
+                    "Use number format 0 for those four cells; preserve everything else.")
+                expected, number_format = {"C4": 2, "D4": 5, "C5": 7, "D5": 11}, "0"
+            def cells():
+                book = load_workbook(self.alpha / "book.xlsx")
+                try:
+                    return {sheet.title: {cell.coordinate: (cell.value, cell.data_type, cell.number_format)
+                        for row in sheet for cell in row if cell.value is not None or cell.has_style} for sheet in book}
+                finally:
+                    book.close()
+            before = cells()
+            self.run(request, apply=True)
+            after = cells()
+            actual = after.get("Data", {})
+            preserved = {name: {address: value for address, value in contents.items()
+                if name != "Data" or address not in expected} for name, contents in after.items()}
+            return dict(values=all(actual.get(address, (None,))[0] == value and
+                    actual.get(address, (None, None))[1] == "n" for address, value in expected.items()),
+                formats=all(actual.get(address, (None, None, None))[2] == number_format for address in expected),
+                original_preserved=preserved == before,
+                written=bool(self.writes) and all(result.status == "completed" for result in self.writes)), {"propose_workbook_changes", "read_workbook_range", "inspect_workbook"}
+        if case == "text_revision":
+            target = self.alpha / "schedule.txt"
+            before = f"Venue: Oak Hall\nStart: 09:30\nReference: {self.code}\nKeep this final line.\n"
+            target.write_text(before, encoding="utf-8")
+            old, new = (("Venue: Oak Hall", "Venue: Elm Room"), ("Start: 09:30", "Start: 10:15"))[self.variant]
+            self.run(f"In schedule.txt replace exactly '{old}' with '{new}'. Leave all other text unchanged.", apply=True)
+            return dict(exact_content=target.read_text(encoding="utf-8") == before.replace(old, new),
+                written=bool(self.writes) and all(result.status == "completed" for result in self.writes)), {"propose_text_edit", "read_project_file"}
         if case == "spreadsheet_edit":
             from openpyxl import load_workbook
             self.create_workbook()

@@ -158,7 +158,7 @@ class DelegationTests(unittest.TestCase):
         answer = goal("answer", "answer", "", False, ())
         result, model = self.run_model([plan([answer], [task("branch", "delegate", tools=["read_project_file"], produces=["answer"])]),
             dict(tasks=[task("write", "tool", "propose_new_text_file", produces=["answer"])], clarification=""),
-            dict(action="replace", tasks=[task("write", "tool", "propose_new_text_file", produces=["answer"])], text="")])
+            dict(action="replace", tasks=[task("repair_1", "tool", "propose_new_text_file", produces=["answer"])], text="")])
         self.assertEqual(result.status, "partial")
         self.assertEqual(result.tool_calls, 0)
         self.assertFalse(result.reviews)
@@ -225,8 +225,8 @@ class DelegationTests(unittest.TestCase):
         initial = self.report_plan()
         initial["tasks"].pop(1)
         initial["tasks"][1]["depends_on"] = ["read"]
-        replacement = dict(action="replace", text="", tasks=[task("extract"),
-            task("write", "tool", "propose_new_text_file", depends=["extract"], produces=["report"], specialist="compose")])
+        replacement = dict(action="replace", text="", tasks=[task("repair_1"),
+            task("repair_2", "tool", "propose_new_text_file", depends=["repair_1"], produces=["report"], specialist="compose")])
         result, model = self.run_model([initial, read_result, composed, replacement, extracted, composed])
         self.assertEqual(result.status, "needs_approval", result.text)
         self.assertEqual(result.model_calls, 6)
@@ -1183,7 +1183,7 @@ class DelegationTests(unittest.TestCase):
             self.assertEqual(packet["worker_claim"]["value"]["text"], "The file is missing")
             self.assertEqual(packet["dispatch"], "not_dispatched")
             self.assertIsNone(packet["observed_result"])
-            return dict(action="replace", tasks=[task("observe", "tool", "read_project_file", produces=["answer"])], text="Observe the actual file")
+            return dict(action="replace", tasks=[task("repair_1", "tool", "read_project_file", produces=["answer"])], text="Observe the actual file")
         def answer(stage, schema, instruction, request, references):
             return dict(status="result", text="The owner is Priya", facts=[], source_observations=[source_id(references)])
         # Replacement workers remain within the originally assigned tool subset.
@@ -1205,7 +1205,7 @@ class DelegationTests(unittest.TestCase):
             packet = json.loads(next(record["content"] for record in references if record["role"] == "recovery_context"))
             self.assertEqual(packet["retained_goal_ids"], ["first"])
             self.assertEqual(packet["category"], "invalid_arguments")
-            return dict(action="replace", tasks=[task("remaining", "tool", "propose_new_text_file", produces=["second"])], text="Keep the first proposal")
+            return dict(action="replace", tasks=[task("repair_1", "tool", "propose_new_text_file", produces=["second"])], text="Keep the first proposal")
         result, model = self.run_model([initial,
             dict(action="tool", tool="propose_new_text_file", goal_id="first", text=""), prepared("first.md"),
             dict(action="tool", tool="propose_new_text_file", goal_id="second", text=""), prepared("wrong.md"),
@@ -1330,6 +1330,36 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual((result.model_calls, result.tool_calls), (1, 0))
         self.assertEqual(result.receipts[0].status, "denied")
         self.assertEqual(result.plan["goals"][0]["status"], "pending")
+
+
+    def test_replacement_schema_rejects_dependency_on_the_failed_parent_before_dispatch(self):
+        initial = plan([goal("answer", "answer", "", False, ())],
+            [task("claim", produces=["answer"], tools=["read_project_file"])])
+        blocked = dict(status="blocked", text="Need to inspect the file", facts=[], source_observations=[])
+        def stale(stage, schema, instruction, request, references):
+            fields = schema["properties"]["tasks"]["items"]["properties"]
+            self.assertNotIn("claim", fields["depends_on"]["items"]["enum"])
+            return dict(action="replace", text="Inspect", tasks=[task("repair_1", "tool", "read_project_file",
+                depends=["claim"], produces=["answer"])])
+        result, model = self.run_model([initial, blocked, stale], budget=Budget(max_models=3))
+        self.assertEqual(result.tool_calls, 0)
+        self.assertEqual(result.plan["goals"][0]["status"], "pending")
+        self.assertFalse(result.reviews)
+
+    def test_replacement_namespace_excludes_previous_repair_ids(self):
+        initial = plan([goal("answer", "answer", "", False, ())],
+            [task("repair_1", produces=["answer"], tools=["read_project_file"])])
+        blocked = dict(status="blocked", text="Need the source", facts=[], source_observations=[])
+        def replace(stage, schema, instruction, request, references):
+            fields = schema["properties"]["tasks"]["items"]["properties"]
+            self.assertNotIn("repair_1", fields["id"]["enum"])
+            return dict(action="replace", text="Inspect", tasks=[task("repair_2", "tool", "read_project_file",
+                produces=["answer"])])
+        result, model = self.run_model([initial, blocked, replace, read_result,
+            lambda stage, schema, instruction, request, references: dict(status="result", text="Priya owns the file",
+                facts=[], source_observations=[source_id(references)])])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual(result.tool_calls, 1)
 
 
 if __name__ == "__main__":
