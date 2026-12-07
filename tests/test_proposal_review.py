@@ -197,6 +197,22 @@ class ProposalReviewTests(unittest.TestCase):
         self.assertEqual(tuple(self.state(result.receipts[0].artifact["proposal_id"])), ("withheld", None))
         self.assertEqual(result.tool_calls, 1)
 
+    def test_delegated_review_cancellation_retains_cancelled_plan_state(self):
+        from test_delegation import ScriptedModel, goal, task, plan
+        gate = SimpleNamespace(cancelled=False, can_request=lambda *args: False)
+        policy = Policy(workspace_read=False, project_read_roots=frozenset([str(self.folder)]), permission_gate=gate)
+        def cancel(*args):
+            gate.cancelled = True
+            return workbook_requirements()
+        prepared = dict(status="result", text="", source_observations=[], facts=[], arguments=workbook_args())
+        model = ScriptedModel([plan([goal("change", path="book.xlsx", sources=False, facts=())],
+            [task("write", "tool", "propose_workbook_changes", produces=["change"])]), prepared, cancel])
+        result = self.run_model(model, policy=policy, capability="delegated", budget=Budget(max_models=12))
+        self.assertEqual(result.plan["status"], "cancelled")
+        self.assertFalse(result.reviews)
+        self.assertEqual(result.tool_calls, 1)
+        self.assertEqual(self.path.read_bytes(), self.before)
+
     def test_denied_read_never_prepares_or_reviews_a_candidate(self):
         model = ReviewModel([action("propose_workbook_changes", workbook_args())])
         gate = SimpleNamespace(cancelled=False, can_request=lambda *args: True, authorise=lambda *args, **kwargs: False)
@@ -320,10 +336,25 @@ class ProposalReviewTests(unittest.TestCase):
         from test_delegation import ScriptedModel, goal, task, plan
         def prepared(arguments):
             return dict(status="result", text="", source_observations=[], facts=[], arguments=arguments)
+        def recovery_packet(references):
+            packet = json.loads(next(record["content"] for record in references if record["role"] == "recovery_context"))
+            self.assertEqual(packet["category"], "requirement_mismatch")
+            self.assertNotIn("start_cell", packet["arguments"]["value"]["changes"])
+            self.assertEqual(packet["dispatch"], "returned")
+            self.assertIn("unexpected Data!A1.value", packet["observed_result"]["feedback"]["value"]["requirement_review"]["feedback"])
+            return packet
+        def repair(stage, schema, instruction, request, references):
+            recovery_packet(references)
+            return dict(action="retry", tasks=[], text="Supply the missing B2 start cell")
+        def correct(stage, schema, instruction, request, references):
+            packet = recovery_packet(references)
+            arguments = packet["arguments"]["value"]
+            arguments["changes"]["start_cell"] = "B2"
+            return prepared(arguments)
         model = ScriptedModel([plan([goal("change", path="book.xlsx", sources=False, facts=())],
             [task("write", "tool", "propose_workbook_changes", produces=["change"], specialist="operate")]),
             prepared(workbook_args(None)), workbook_requirements(),
-            dict(action="retry", tasks=[], text="Supply the missing B2 start cell"), prepared(workbook_args()),
+            repair, correct,
             dict(decision="accept", feedback="Matches the requested cell and preservation")])
         result = self.run_model(model, capability="delegated", budget=Budget(max_models=12))
         self.assertEqual(result.status, "needs_approval", result.text)

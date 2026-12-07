@@ -53,6 +53,13 @@ tool. Completion requires actual matching proposal receipts, not a successful
 read or a model declaration. Partial proposals retain independent approval
 states; no worker can apply them or broaden its tool scope.
 
+[Scoped recovery packets](recovery.md) bind failed arguments, actual tool
+results and unmet requirements for both the correction worker and coordinator.
+Worker claims remain distinct from observations. Replacement workers can target
+only pending goals and retain completed evidence/proposals; host denial and
+budget exhaustion remain terminal boundaries. This adds context and native
+validation without another model stage or a fixed task workflow.
+
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.
 `spreadsheet_tools.py` supplies bounded read-only XLSX metadata and cell previews;

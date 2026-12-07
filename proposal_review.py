@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 from jsonschema import Draft202012Validator
 
 from diagnostics import model_step, ModelCancelled
+from capabilities import BudgetExceeded
 from editing import inspect_proposal, withhold_proposal, _diff
 
 
@@ -230,12 +231,14 @@ class ProposalReviewer:
             report = self.check(receipt, row)
             self.cancelled()
         except Exception as exc:
-            report = dict(accepted=False, feedback=f"Candidate review could not finish: {type(exc).__name__}: {str(exc)[:500]}")
+            report = dict(accepted=False, feedback=f"Candidate review could not finish: {type(exc).__name__}: {str(exc)[:500]}",
+                failure_kind="budget_exhausted" if isinstance(exc, BudgetExceeded) else "cancelled" if isinstance(exc, ModelCancelled) else "invalid_model_output")
         receipt.artifact["requirement_review"] = {**report, "unverified": True}
         if report["accepted"]:
             return
         receipt.status = "failed"
         receipt.artifact["ok"] = False
+        receipt.artifact["failure_kind"] = report.get("failure_kind", "requirement_mismatch")
         receipt.content = "Proposal withheld before human approval. " + report["feedback"] + ". Prepare a corrected candidate within the existing task budget."
         try:
             withhold_proposal(identifier, project_id, session)

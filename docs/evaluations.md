@@ -160,3 +160,6 @@ contract corrections and remaining incorrect proposals and planning failures.
 The [pre-approval review evaluation](proposal-review.md) adds adversarial
 candidate checks and repeats normal/controlled spreadsheet trials. Review calls
 share the existing model budget; a withheld proposal is not a completed edit.
+
+The [scoped recovery follow-up](recovery.md) compares full failure packets and
+pending-goal replacement against the preceding runtime, at matched budgets.

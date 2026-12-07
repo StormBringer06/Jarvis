@@ -97,6 +97,7 @@ approval and rollback operations over the same edit lifecycle.
 | `source_helpers.py`, `source_inspection.py` | Source schemas, citation coverage and bounded static Python facts. |
 | `editing.py`, `edit_actions.py` | Stored proposals, complete reviews, approval tokens, backups, verified writes and rollback. |
 | `proposal_review.py` | Pre-approval requirements, checks against stored candidate bytes and fallible local model criticism for autonomous proposals. |
+| `recovery.py` | Host failure categories and bounded recovery context for repairing unfinished branches. |
 | `file_results.py` | Saved-result buttons and scoped, byte-checked Windows file/folder opening. |
 | `web_tools.py`, `mcp_adapter.py` | Restricted public-page retrieval and the reviewed local Git MCP profile. |
 | `memory.py` | SQLite projects, sessions, run records and tool events. |

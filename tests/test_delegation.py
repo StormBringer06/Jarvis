@@ -1019,6 +1019,125 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual(result.status, "answered", result.text)
         self.assertEqual(result.tool_calls, 0)
 
+    def test_recovery_worker_receives_failed_arguments_and_actual_result(self):
+        initial = plan([goal("seen", "evidence", "", True, ())],
+            [task("read", "tool", "read_project_file", produces=["seen"])])
+        missing = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(relative_path="missing.txt"))
+        def inspect(stage, schema, instruction, request, references):
+            packet = json.loads(next(record["content"] for record in references if record["role"] == "recovery_context"))
+            self.assertEqual(packet["arguments"]["value"], dict(relative_path="missing.txt"))
+            self.assertEqual(packet["dispatch"], "returned")
+            self.assertEqual(packet["observed_result"]["status"], "failed")
+            self.assertEqual(packet["unmet_requirements"][0]["id"], "seen")
+            return dict(action="retry", tasks=[], text="Use the correct project-relative file") if stage == "replanning" else read_result()
+        result, model = self.run_model([initial, missing, inspect, inspect])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual([receipt.status for receipt in result.receipts], ["failed", "succeeded"])
+        self.assertEqual(result.tool_calls, 2)
+        self.assertNotIn("arguments", result.plan["nodes"][0]["failure"])
+
+    def test_unobserved_missing_file_claim_is_distinct_from_a_tool_result(self):
+        initial = plan([goal("answer", "answer", "", False, ())], [task("claim", produces=["answer"])])
+        blocked = dict(status="blocked", text="The file is missing", facts=[], source_observations=[])
+        def replace(stage, schema, instruction, request, references):
+            packet = json.loads(next(record["content"] for record in references if record["role"] == "recovery_context"))
+            self.assertEqual(packet["category"], "missing_information")
+            self.assertEqual(packet["worker_claim"]["value"]["text"], "The file is missing")
+            self.assertEqual(packet["dispatch"], "not_dispatched")
+            self.assertIsNone(packet["observed_result"])
+            return dict(action="replace", tasks=[task("observe", "tool", "read_project_file", produces=["answer"])], text="Observe the actual file")
+        def answer(stage, schema, instruction, request, references):
+            return dict(status="result", text="The owner is Priya", facts=[], source_observations=[source_id(references)])
+        # Replacement workers remain within the originally assigned tool subset.
+        initial["tasks"][0]["tools"] = ["read_project_file"]
+        result, model = self.run_model([initial, blocked, replace, read_result, answer])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual(result.tool_calls, 1)
+
+    def test_replacement_repairs_only_the_unfinished_proposal(self):
+        initial = plan([goal("first", path="first.md", sources=False, facts=()),
+                        goal("second", path="second.md", sources=False, facts=())],
+            [task("both", "tool", "propose_new_text_file", produces=["first", "second"])])
+        def prepared(path):
+            return dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
+                relative_path=path, content="Prepared content", content_basis="generated", source_observations=[]))
+        def replace(stage, schema, instruction, request, references):
+            remaining = schema["properties"]["tasks"]["items"]["properties"]["goal_ids"]["items"]["enum"]
+            self.assertEqual(remaining, ["second"])
+            packet = json.loads(next(record["content"] for record in references if record["role"] == "recovery_context"))
+            self.assertEqual(packet["retained_goal_ids"], ["first"])
+            self.assertEqual(packet["category"], "invalid_arguments")
+            return dict(action="replace", tasks=[task("remaining", "tool", "propose_new_text_file", produces=["second"])], text="Keep the first proposal")
+        result, model = self.run_model([initial,
+            dict(action="tool", tool="propose_new_text_file", goal_id="first", text=""), prepared("first.md"),
+            dict(action="tool", tool="propose_new_text_file", goal_id="second", text=""), prepared("wrong.md"),
+            replace, prepared("second.md")])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([receipt.arguments["relative_path"] for receipt in result.receipts], ["first.md", "second.md"])
+        self.assertEqual(result.tool_calls, 2)
+        self.assertEqual(len(result.reviews), 2)
+        memory.save_session_turn(self.session_id, self.project_id, "Two proposals", result)
+        for review in result.reviews:
+            written = perform_edit_action("approve", review.proposal_id, self.project_id, self.session_id, review.token)
+            self.assertEqual(written.status, "completed")
+        saved = memory.session_task_plans(self.session_id)[result.run_id]
+        self.assertEqual([item["status"] for item in saved["goals"]], ["written_unverified", "written_unverified"])
+
+    def test_root_reallocation_keeps_successful_evidence_and_failure_context(self):
+        def wrong_basis(*args):
+            result = composed(*args)
+            result["arguments"]["content_basis"] = "user_supplied"
+            return result
+        def root(stage, schema, instruction, request, references):
+            self.assertEqual(stage, "planning")
+            packet = json.loads(next(record["content"] for record in references if record["role"] == "recovery_context"))["failures"][0]
+            self.assertEqual(packet["category"], "invalid_model_output")
+            self.assertEqual(packet["arguments"]["value"]["content_basis"], "user_supplied")
+            self.assertTrue(any(record["role"] == "tool" for record in references))
+            return dict(tasks=[task("correct", "tool", "propose_new_text_file", produces=["report"])], clarification="")
+        result, model = self.run_model([self.report_plan(), read_result, extracted, wrong_basis,
+            dict(action="stop", tasks=[], text="Return this branch to the coordinator"), root, composed])
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([receipt.name for receipt in result.receipts], ["read_project_file", "propose_new_text_file"])
+
+    def test_model_budget_exhaustion_is_a_terminal_host_category(self):
+        initial = plan([goal("answer", "answer", "", False, ())], [task("answer", produces=["answer"])])
+        result, model = self.run_model([initial], budget=Budget(max_models=1))
+        self.assertEqual(result.model_calls, 1)
+        self.assertEqual(result.plan["nodes"][0]["failure"]["category"], "budget_exhausted")
+        self.assertEqual([call[0] for call in model.calls], ["planning"])
+
+    def test_canonical_adapter_failure_kind_survives_recovery_classification(self):
+        from langchain_core.tools import tool
+        @tool(response_format="content_and_artifact")
+        def broken_output() -> tuple:
+            """Return a synthetic generator failure without reading any files."""
+            return "Malformed generated output", dict(ok=False, failure_kind="invalid_model_output")
+        initial = plan([goal("answer", "answer", "", False, ())],
+            [task("generate", "tool", "broken_output", produces=["answer"])])
+        def stop(stage, schema, instruction, request, references):
+            packet = json.loads(next(record["content"] for record in references if record["role"] == "recovery_context"))
+            self.assertEqual(packet["category"], "invalid_model_output")
+            self.assertEqual(packet["observed_result"]["status"], "failed")
+            return dict(action="stop", tasks=[], text="Generator output was unsuitable")
+        with patch("coordinator.create_project_tools", return_value=[broken_output]):
+            result, model = self.run_model([initial, stop], budget=Budget(max_models=2))
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.tool_calls, 1)
+
+    def test_oversized_failed_arguments_are_marked_incomplete_and_not_saved_in_plan(self):
+        prepared = dict(status="result", text="", facts=[], source_observations=[], arguments=dict(
+            relative_path="wrong.md", content="PRIVATE-ATTEMPT-" + "x" * 10000, content_basis="generated", source_observations=[]))
+        def stop(stage, schema, instruction, request, references):
+            packet = json.loads(next(record["content"] for record in references if record["role"] == "recovery_context"))
+            self.assertFalse(packet["arguments"]["complete"])
+            self.assertIn("PRIVATE-ATTEMPT-", packet["arguments"]["excerpt"])
+            return dict(action="stop", tasks=[], text="Arguments remain unsuitable")
+        initial = plan([goal(sources=False, facts=())], [task("write", "tool", "propose_new_text_file", produces=["report"])])
+        result, model = self.run_model([initial, prepared, stop], budget=Budget(max_models=3))
+        self.assertNotIn("PRIVATE-ATTEMPT-", json.dumps(result.plan))
+        self.assertEqual(result.tool_calls, 0)
+
     def test_goal_check_keeps_worksheet_selector_out_of_the_file_path(self):
         from openpyxl import Workbook, load_workbook
         self.goal_check_patch.stop()

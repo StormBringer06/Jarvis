@@ -17,7 +17,8 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from diagnostics import model_step, ModelCancelled
 from evidence import model_tool_message
 from records import TaskResult
-from capabilities import Effect
+from capabilities import Effect, BudgetExceeded
+from recovery import category, bounded
 
 
 def obj(properties):
@@ -112,7 +113,9 @@ class ContractError(ValueError):
 
 
 class ExecutionBoundary(RuntimeError):
-    pass
+    def __init__(self, message, code="access_denied"):
+        super().__init__(message)
+        self.code = code
 
 
 class ScopeTransition(RuntimeError):
@@ -131,6 +134,8 @@ class Delegation:
         self.failures = {}
         self.pending_answers = {}
         self.pending_workers = {}
+        # Raw attempts stay task-local; plans retain only codes and receipt IDs.
+        self.attempts, self.recovery = {}, {}
         self.state = dict(version=1, status="planning", goals=self.goals, nodes=self.nodes,
                           project_id=context.project.get("id") if context.project else None,
                           note="Plan interpretation and model outputs remain unverified. Approval is separate.")
@@ -203,6 +208,7 @@ class Delegation:
             response = self.context.model.structured_task(stage, schema, instruction, request, references,
                 output_tokens=output_tokens)
             self.cancelled()
+            value = None
             try:
                 value = json.loads(response.content)
                 errors = list(Draft202012Validator(schema).iter_errors(value))
@@ -211,13 +217,14 @@ class Delegation:
                     raise ContractError(f"Invalid structured result at {'.'.join(map(str, error.absolute_path)) or 'root'} ({error.validator})", "invalid_schema")
             except ValueError as exc:
                 failure = ContractError(str(exc) if isinstance(exc, ContractError) else "Invalid structured JSON", getattr(exc, "code", "invalid_json"))
+                failure.proposed_result = value if isinstance(value, dict) else None
                 failure.response_metadata, failure.usage_metadata = response.response_metadata, response.usage_metadata
                 raise failure from None
             return response
         response = model_step(self.context.budget, self.context.diagnostics, stage, generate, selected_tool=selected_tool)
         return json.loads(response.content)
 
-    def plan(self, objective, allowed, inputs, produces=None):
+    def plan(self, objective, allowed, inputs, produces=None, *, failures=()):
         tools = self.available(allowed)
         catalogue = [dict(name=tool.name, description=tool.description[:240], inputs=list(tool.args),
             file_scope=(tool.metadata or {}).get("file_scope"),
@@ -253,6 +260,9 @@ class Delegation:
                 fixed_goals=self.goals if produces is not None else [],
                 project=self.context.project, retained_sources=self.context.registry.retained_inventory()), default=str))
         references = self.references(inputs)
+        if failures:
+            references.append(dict(role="recovery_context", priority=110,
+                content=json.dumps(dict(failures=failures, note="Failure context is not successful execution evidence."))))
         for turn in self.context.conversation:
             references.append(dict(role="earlier_conversation", content=json.dumps(
                 {key: turn.get(key) for key in ("task", "result", "status")}, default=str)))
@@ -361,7 +371,37 @@ class Delegation:
             for sibling in self.nodes:
                 if sibling["parent"] == current["parent"] and current["id"] in sibling["depends_on"]:
                     pending.append(sibling)
-        return [goal for goal in self.goals if goal["id"] in selected]
+        return [goal for goal in self.goals if goal["id"] in selected and goal.get("status", "pending") == "pending"]
+
+    def capture_failure(self, node, error):
+        attempt = deepcopy(self.attempts.get(node["key"], {}))
+        proposed = getattr(error, "proposed_result", None)
+        if isinstance(proposed, dict):
+            attempt.update(arguments=proposed.get("arguments"), worker_claim={key: proposed[key]
+                for key in ("status", "text", "facts", "source_observations") if key in proposed})
+        receipt = next((item for item in self.context.registry.history if item.call_id == attempt.get("receipt_id")), None)
+        code = "budget_exhausted" if isinstance(error, BudgetExceeded) else getattr(error, "code", "tool_failure")
+        packet = dict(category=category(code), code=code, message=str(error)[:1200],
+            attempted_tool=attempt.get("tool"), arguments=bounded(attempt.get("arguments")),
+            worker_claim=bounded(attempt.get("worker_claim"), 1800),
+            dispatch="returned" if receipt else "not_dispatched", receipt_id=receipt.call_id if receipt else None,
+            observed_result=None, unmet_requirements=[deepcopy(goal) for goal in self.requirements(node)],
+            retained_goal_ids=[goal["id"] for goal in self.required(node) if goal["status"] != "pending"],
+            remaining_budget=dict(models=max(0, self.context.budget.max_models-self.context.budget.models),
+                tools=max(0, self.context.budget.max_tools-self.context.budget.tools)),
+            note="Worker claims are unverified. Failed calls and withheld proposals are not source evidence. Do not repeat completed work.")
+        if receipt:
+            packet["observed_result"] = dict(status=receipt.status, content=bounded(receipt.content, 4000),
+                feedback=bounded({key: receipt.artifact[key] for key in ("error", "requirement_review") if key in receipt.artifact}, 2500))
+        self.recovery[node["key"]] = packet
+        node["failure"] = dict(category=packet["category"], code=code, receipt_id=packet["receipt_id"])
+        return packet
+
+    def recovery_references(self, node, inputs):
+        references = self.references(inputs)
+        if node["key"] in self.recovery:
+            references.append(dict(role="recovery_context", priority=110, content=json.dumps(self.recovery[node["key"]])))
+        return references
 
     def progress(self):
         """Novel successful data and fulfilled goals; renaming work is not progress."""
@@ -374,6 +414,7 @@ class Delegation:
             [(goal["id"], goal["status"]) for goal in self.goals], self.state.get("project_id")])
 
     def record_failure(self, node, error):
+        self.capture_failure(node, error)
         key = fingerprint([node["kind"], node["tool"], sorted(node["tools"]), sorted(node["goal_ids"]),
                            error.code, str(error), self.progress()])
         self.failures[key] = self.failures.get(key, 0) + 1
@@ -516,7 +557,7 @@ class Delegation:
                     + json.dumps(dict(goals=pending, project=self.context.project, feedback=session["feedback"], tools=[dict(name=tool.name,
                         description=tool.description[:240], file_scope=(tool.metadata or {}).get("file_scope"),
                         outcome=(tool.metadata or {}).get("delegation_outcome")) for tool in tools]), default=str),
-                    self.task + "\nSubtask: " + node["objective"], self.references(session["inputs"]))
+                    self.task + "\nSubtask: " + node["objective"], self.recovery_references(node, session["inputs"]))
                 if choice["action"] == "blocked":
                     raise ContractError(choice["text"] or "Worker needs missing inputs", "worker_blocked")
                 if choice["action"] == "delegate":
@@ -530,6 +571,7 @@ class Delegation:
             selected = next((tool for tool in tools if tool.name == session["next_tool"]), None)
             if selected is None:
                 raise ContractError("Selected tool is outside this worker's scope", "missing_tool")
+            self.attempts[node["key"]] = dict(tool=selected.name)
             producer = (selected.metadata or {}).get("delegation_outcome") == "proposal"
             proposals = [goal for goal in pending if goal["kind"] == "proposal"]
             target = next((goal for goal in proposals if goal["id"] == session["target"]), None)
@@ -599,6 +641,7 @@ class Delegation:
             return self.finish_answer(node)
         goals = self.required(node)
         tool = self.worker_tool(node, allowed, goals)
+        self.attempts[node["key"]] = dict(tool=tool.name if tool else None)
         requirements = self.requirements(node)
         consuming_goals = [goal for goal in goals if goal["kind"] != "evidence"
                            and not (tool and goal["kind"] == "answer")]
@@ -692,8 +735,10 @@ class Delegation:
             result = dict(status="result", text="", facts=[], source_observations=[], arguments={})
         else:
             result = self.call(stage, schema, instruction,
-                f"Original request: {self.task}\nSubtask: {node['objective']}", self.references(inputs),
+                f"Original request: {self.task}\nSubtask: {node['objective']}", self.recovery_references(node, inputs),
                 selected_tool=node["tool"] or None, output_tokens=4096 if tool else 2048)
+        self.attempts[node["key"]].update(arguments=deepcopy(result.get("arguments")),
+            worker_claim=deepcopy({key: result[key] for key in ("status", "text", "facts", "source_observations") if key in result}))
         if result["status"] == "delegate":
             return self.expand(node, inputs, allowed)
         if result["status"] == "blocked":
@@ -716,11 +761,11 @@ class Delegation:
                 raise ContractError("A tool result needs typed arguments", "missing_arguments")
             if "source_observations" in arguments:
                 if set(arguments["source_observations"] or []) != set(result["source_observations"]):
-                    raise ContractError("Tool provenance must match the worker's declared sources")
+                    raise ContractError("Tool provenance must match the worker's declared sources", "requirement_mismatch")
                 if any(needs_sources(goal) for goal in consuming_goals) and arguments.get("content_basis") not in {"source_based", "mixed"}:
-                    raise ContractError("Source-based content cannot be relabelled as supplied or generated")
+                    raise ContractError("Source-based content cannot be relabelled as supplied or generated", "requirement_mismatch")
                 if fact_sources and arguments.get("content_basis") not in {"source_based", "mixed"}:
-                    raise ContractError("Observed literal facts require an honest source-based or mixed content basis")
+                    raise ContractError("Observed literal facts require an honest source-based or mixed content basis", "requirement_mismatch")
             for goal in (goal for goal in goals if goal["kind"] != "answer"):
                 if goal["path"] and "relative_path" in tool.args and arguments.get("relative_path") != goal["path"]:
                     raise ContractError("Output path does not match the deliverable", "path_mismatch")
@@ -729,11 +774,19 @@ class Delegation:
             receipt = self.context.registry.call_batch([dict(name=tool.name, args=arguments, id=str(uuid4()))],
                 self.context.policy, self.context.budget, proposal_sources=result["source_observations"])[0]
             node["receipt_ids"].append(receipt.call_id)
+            self.attempts[node["key"]]["receipt_id"] = receipt.call_id
             if receipt.status == "denied":
                 self.stopped = True
-                raise ExecutionBoundary("Permission or task limits blocked the operation")
+                raise ExecutionBoundary("Permission or task limits blocked the operation", receipt.artifact.get("failure_kind", "access_denied"))
             if receipt.status != "succeeded" or receipt.artifact.get("ok") is False:
-                raise ContractError("Tool did not succeed: " + receipt.content[:300])
+                detail = receipt.artifact.get("error")
+                code = receipt.artifact.get("failure_kind") or (detail.get("code", "tool_failure") if isinstance(detail, dict) else "tool_failure")
+                if code == "cancelled":
+                    raise ModelCancelled("Task cancelled during proposal review")
+                if code == "budget_exhausted":
+                    self.stopped = True
+                    raise ExecutionBoundary("The operation stopped at a host execution boundary", code)
+                raise ContractError("Tool did not succeed: " + receipt.content[:300], code)
             receipt.artifact["delegation_sources"] = list(result["source_observations"])
             output = supported.plus(Bundle(receipts=[receipt.call_id]))
             for goal in goals:
@@ -799,23 +852,29 @@ class Delegation:
 
     def repair(self, node, inputs, allowed):
         allowed = set(node["tools"]) | ({node["tool"]} if node["tool"] else set())
+        remaining = [goal["id"] for goal in self.required(node) if goal["status"] == "pending"]
         structural = node.get("issue_code") in {"missing_sources", "incompatible_goal_kind", "missing_tool", "no_progress"}
         actions = ["replace", "clarify", "stop"] if structural or node.get("repeated_failures", 0) >= 2 else ["retry", "replace", "clarify", "stop"]
         schema = obj(dict(action=dict(type="string", enum=actions),
-            tasks=sequence(task_schema(list(allowed), node["goal_ids"]), 12), text=string(500)))
+            tasks=sequence(task_schema(list(allowed), remaining), 12), text=string(500)))
         result = self.call("replanning", schema,
             "Repair a failed subtask while retaining the original deliverables. Retry for correctable arguments, "
             "or replace with smaller dependent workers. You may gather missing information if tools permit. "
             "Never drop a required goal or treat a failed call as evidence. Choose clarify or stop when needed.\n"
             "A wrong worker/tool allocation cannot be fixed by retrying its arguments. Replace it with correctly typed dependent tasks. "
             "If the scoped tools cannot gather the missing inputs, stop this worker so the root can reallocate it.\n"
+            "Inspect recovery_context: it separates attempted arguments, actual tool results, unmet requirements and "
+            "unverified worker claims. A claim that a file is missing is not an observation. Correct the concrete "
+            "mismatch rather than resubmitting identical arguments. Retain successful observations and completed goals. "
+            "Replacement tasks may fulfil only remaining_goal_ids; do not recreate already prepared artefacts.\n"
             + json.dumps(dict(profiles=PROFILES, node=node, goals=self.requirements(node),
+                remaining_goal_ids=remaining,
                 tools=[dict(name=tool.name, description=tool.description[:200]) for tool in self.available(allowed)])),
-            self.task, self.references(inputs))
+            self.task, self.recovery_references(node, inputs))
         if result["action"] == "retry":
             return None
         if result["action"] == "replace":
-            children = self.add_nodes(result["tasks"], node["key"] + f"/repair{node.get('repairs', 0)}", allowed, node["goal_ids"], owner=node["key"])
+            children = self.add_nodes(result["tasks"], node["key"] + f"/repair{node.get('repairs', 0)}", allowed, remaining, owner=node["key"])
             if not children:
                 raise ContractError("Repair provided no work")
             output = self.group(children, allowed, inputs)
@@ -845,6 +904,7 @@ class Delegation:
                 prerequisites = [done[identifier] for identifier in node["depends_on"]]
                 if any(parent["status"] not in {"done", "review_ready"} for parent in prerequisites):
                     node["status"], node["issue"] = "blocked", "A prerequisite did not finish"
+                    self.capture_failure(node, ContractError(node["issue"], "blocked_dependency"))
                     done[node["id"]] = node
                     continue
                 inputs = inherited
@@ -853,9 +913,11 @@ class Delegation:
                 node["status"] = "running"
                 self.publish()
                 self.context.policy.report_progress("delegating", f"{node['specialist'].capitalize()}: {node['objective'][:140]}")
+                repairing = False
                 try:
                     while True:
                         try:
+                            self.attempts.pop(node["key"], None)
                             output = self.expand(node, inputs, allowed) if node["kind"] == "delegate" else self.work(node, inputs, allowed)
                             break
                         except ContractError as exc:
@@ -867,7 +929,9 @@ class Delegation:
                                 raise
                             repair_inputs = (self.pending_workers[node["key"]]["inputs"] if node["key"] in self.pending_workers else
                                 self.pending_answers[node["key"]][1] if node["key"] in self.pending_answers else inputs)
+                            repairing = True
                             output = self.repair(node, repair_inputs, allowed)
+                            repairing = False
                             if output is not None:
                                 break
                     node["source_ids"] = self.sources(output)
@@ -893,6 +957,10 @@ class Delegation:
                     node["status"] = "cancelled"
                     raise
                 except Exception as exc:
+                    if not repairing or isinstance(exc, (BudgetExceeded, ExecutionBoundary)):
+                        self.capture_failure(node, exc)
+                    elif node["key"] in self.recovery:
+                        self.recovery[node["key"]]["repair_outcome"] = dict(code=getattr(exc, "code", type(exc).__name__), message=str(exc)[:500])
                     node["status"] = "blocked"
                     node["issue"] = (str(exc)[:500] if isinstance(exc, ContractError) else type(exc).__name__)
                     node["issue_code"] = getattr(exc, "code", type(exc).__name__)
@@ -977,7 +1045,8 @@ class Delegation:
                         repair = self.plan("Repair the remaining original deliverables. Retain all fixed goals. "
                             "Choose fresh, correctly scoped workers instead of repeating failed work. Previous task states: "
                             + json.dumps([{key: node.get(key) for key in ("id", "status", "issue", "goal_ids")} for node in nodes]),
-                            allowed, inputs, remaining)
+                            allowed, inputs, remaining, failures=[self.recovery[item["key"]] for item in self.nodes
+                                if item["status"] == "blocked" and item["key"] in self.recovery][-4:])
                         if repair["clarification"]:
                             self.clarification = repair["clarification"]
                             break

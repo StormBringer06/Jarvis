@@ -10,8 +10,13 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from pydantic import ValidationError
 
 DEFAULT_COMPLEX_MODEL_CALLS = 32
+
+
+class BudgetExceeded(RuntimeError):
+    """A host limit, distinct from a model claim that information is missing."""
 
 
 class Effect(StrEnum):
@@ -116,7 +121,7 @@ class Budget:
 
     def model_call(self):
         if self.models >= self.max_models:
-            raise RuntimeError("Model-call budget exhausted")
+            raise BudgetExceeded("Model-call budget exhausted")
         self.models += 1
 
 
@@ -208,7 +213,9 @@ class ToolRegistry:
                                      if entry and entry.effect == Effect.PROJECT_CREATE else name)) else None)
             if error:
                 policy.report_progress("blocked", "An operation was blocked by access or task limits")
-                results.append(Receipt(call["id"], name, effect, "denied", error))
+                failure_kind = "budget_exhausted" if over_budget else "missing_tool" if entry is None else "access_denied"
+                results.append(Receipt(call["id"], name, effect, "denied", error,
+                    dict(ok=False, failure_kind=failure_kind)))
                 results[-1].arguments = dict(call.get("args", {}))
                 self.history.append(results[-1])
                 continue
@@ -236,7 +243,8 @@ class ToolRegistry:
                     "failed" if failed else "succeeded", content, artifact))
             except Exception as exc:
                 results.append(Receipt(call["id"], name, effect, "failed",
-                                       f"{type(exc).__name__}: {exc}"))
+                    f"{type(exc).__name__}: {exc}", dict(ok=False,
+                        failure_kind="invalid_arguments" if isinstance(exc, ValidationError) else "tool_failure")))
             results[-1].arguments = dict(call.get("args", {}))
             if results[-1].status == "succeeded" and results[-1].artifact.get("kind") == "edit_proposal" and self.proposal_review:
                 results[-1].artifact["delegation_sources"] = list(proposal_sources)

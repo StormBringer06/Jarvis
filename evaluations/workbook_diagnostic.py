@@ -14,7 +14,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ("delegation.py", "local_model.py", "coordinator.py", "memory.py", "workbook_changes.py",
-    "capabilities.py", "editing.py", "proposal_review.py", "evaluations/suite.py")
+    "capabilities.py", "editing.py", "proposal_review.py", "recovery.py", "evaluations/suite.py")
 
 
 def allocation():

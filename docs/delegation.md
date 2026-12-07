@@ -204,6 +204,14 @@ completed goal answers, identifies unfinished deliverables and reports bounded
 failure feedback. It does not spend another model call inventing a completion
 summary. Prepared changes still require their full separate approval.
 
+[Recovery context](recovery.md) now includes the attempted arguments, observed
+tool result, proposal-review feedback and unmet branch requirements. Replacement
+schemas and host validation restrict work to pending goals; successful inputs
+and prepared artefacts survive. Raw packets remain task-local while plans store
+compact category/code/receipt links. Native categories distinguish missing input
+claims from invalid arguments, access denial and exhausted budgets without
+matching request phrases.
+
 Denied access stops the task tree. Cancellation closes streamed generation at
 the next received chunk and prevents further dispatch. An already dispatched
 operation may finish; its actual receipts remain in the audit log.

@@ -47,7 +47,7 @@ def run(args):
     if installed is None:
         raise SystemExit("qwen3:4b is not installed; no model was downloaded")
     sources = ("delegation.py", "local_model.py", "coordinator.py", "capabilities.py", "records.py", "memory.py",
-        "editing.py", "workbook_changes.py", "proposal_review.py", "evaluations/delegated.py", "evaluations/suite.py")
+        "editing.py", "workbook_changes.py", "proposal_review.py", "recovery.py", "evaluations/delegated.py", "evaluations/suite.py")
     report = dict(started_at=datetime.now(timezone.utc).isoformat(), seed=args.seed,
         model=dict(name=installed.model, digest=installed.digest),
         git_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
