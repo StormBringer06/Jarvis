@@ -265,6 +265,27 @@ def _unchanged(row):
     return path, metadata
 
 
+def inspect_proposal(proposal_id, project_id, session_id=None):
+    """Host-only candidate inspection; never mint a human approval token."""
+    _initialise()
+    with connect() as conn:
+        row = _load(proposal_id, project_id, session_id, conn)
+        _pending(row)
+        _unchanged(row)
+    return row
+
+
+def withhold_proposal(proposal_id, project_id, session_id=None):
+    """Retire an unsuitable candidate without recording a human rejection."""
+    _initialise()
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = _load(proposal_id, project_id, session_id, conn)
+        _pending(row)
+        conn.execute("UPDATE edit_proposals SET state='withheld',review_hash=NULL,reviewed_fingerprint=NULL WHERE id=?", (proposal_id,))
+        _event(conn, proposal_id, "withheld", "Pre-approval requirement review did not pass")
+
+
 def create_review(proposal_id, project_id, session_id=None):
     _initialise()
     with connect() as conn:

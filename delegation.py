@@ -727,7 +727,7 @@ class Delegation:
             self.validate_values(consuming_goals, supported, arguments.get("content", json.dumps(arguments, ensure_ascii=False)))
             self.cancelled()
             receipt = self.context.registry.call_batch([dict(name=tool.name, args=arguments, id=str(uuid4()))],
-                self.context.policy, self.context.budget)[0]
+                self.context.policy, self.context.budget, proposal_sources=result["source_observations"])[0]
             node["receipt_ids"].append(receipt.call_id)
             if receipt.status == "denied":
                 self.stopped = True

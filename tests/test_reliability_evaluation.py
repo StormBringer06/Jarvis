@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_core.tools import tool
@@ -138,7 +138,9 @@ class ReliabilityEvaluationTests(unittest.TestCase):
                 model.invoke.return_value = AIMessage(content="", tool_calls=[dict(name="propose_new_text_file",
                     args=dict(relative_path="report.md", content=f"Owner: Priya. Reference: {code}.",
                         content_basis="user_supplied", source_observations=[]), id="supplied")])
-            with tempfile.TemporaryDirectory() as directory:
+            # Isolate the fixture's independent byte oracle after candidate acceptance.
+            with tempfile.TemporaryDirectory() as directory, patch("proposal_review.ProposalReviewer.check",
+                    return_value=dict(accepted=True, feedback="Fixture accepted")):
                 result = run_case("report_supplied", "non_reasoning", 0, 42, Path(directory), model=model,
                     configure_fixture=prepare)
             self.assertEqual(result["outcome"], "passed" if correct else "failed")

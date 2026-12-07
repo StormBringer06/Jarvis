@@ -18,6 +18,10 @@ from web_app import Application, Job, LocalServer
 
 class WebAppTests(unittest.TestCase):
     def setUp(self):
+        # These fixtures isolate browser permissions/approval after acceptance.
+        review = patch("proposal_review.ProposalReviewer.check", return_value=dict(accepted=True, feedback="Fixture accepted"))
+        review.start()
+        self.addCleanup(review.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()

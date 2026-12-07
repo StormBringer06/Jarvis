@@ -19,6 +19,10 @@ from spreadsheet_editing import build_example_table, create_spreadsheet_edit_too
 
 class WorkbookEditTests(unittest.TestCase):
     def setUp(self):
+        # These fixtures isolate workbook execution after candidate acceptance.
+        review = patch("proposal_review.ProposalReviewer.check", return_value=dict(accepted=True, feedback="Fixture accepted"))
+        review.start()
+        self.addCleanup(review.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()

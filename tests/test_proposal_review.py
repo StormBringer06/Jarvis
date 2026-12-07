@@ -1,0 +1,338 @@
+"""Actual candidate bytes, correction feedback and human approval boundaries."""
+from io import BytesIO
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from langchain_core.messages import AIMessage
+from openpyxl import Workbook, load_workbook
+
+from capabilities import Budget, Policy, ToolRegistry, Effect
+from coordinator import Context, run_task
+from editing import create_review, approve_edit, inspect_proposal
+import memory
+from proposal_review import ProposalReviewer, VERDICT, deterministic_checks, validate_contract
+from workbook_changes import create_workbook_edit_tools
+
+
+REQUEST = "In book.xlsx on Data, set B2 to the number 17 and format B2 as 0.00. Preserve all other cells and the Notes sheet."
+
+
+def check(kind, sheet="", cell="", value=None, source_id="current"):
+    return dict(kind=kind, source_id=source_id, sheet=sheet, cell=cell, value=value)
+
+
+def workbook_requirements():
+    return dict(checks=[check("path", value="book.xlsx"), check("cell_value", "Data", "B2", 17),
+        check("cell_format", "Data", "B2", "0.00"), check("preserve_sheet", "Notes"), check("preserve_other_cells")])
+
+
+def workbook_args(start="B2", value=17):
+    changes = dict(sheet_name="Data", values=[[value]], formats=[dict(cell_range="B2", number_format="0.00")])
+    if start:
+        changes["start_cell"] = start
+    return dict(relative_path="book.xlsx", changes=changes)
+
+
+def action(name, args):
+    return AIMessage(content="", tool_calls=[dict(name=name, args=args, id="candidate")])
+
+
+class ReviewModel:
+    def __init__(self, actions=(), requirements=None, verdicts=()):
+        self.actions, self.verdicts = iter(actions), iter(verdicts)
+        self.requirements = requirements if requirements is not None else workbook_requirements()
+        self.calls, self.messages, self.requests = [], [], []
+
+    def bind_tools(self, tools):
+        return self
+
+    def invoke(self, messages):
+        self.messages.append(list(messages))
+        response = next(self.actions, AIMessage(content="Unable to finish the requested changes."))
+        return response(messages) if callable(response) else response
+
+    def structured_task(self, stage, schema, instruction, request, references, **options):
+        self.calls.append((stage, references))
+        self.requests.append(request)
+        if stage == "proposal_requirements":
+            result = self.requirements() if callable(self.requirements) else self.requirements
+        else:
+            result = next(self.verdicts, dict(decision="accept", feedback="Candidate matches the request"))
+            result = result() if callable(result) else result
+        return AIMessage(content=json.dumps(result))
+
+
+class ProposalReviewTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        database = patch.object(memory, "DB_PATH", self.root / "history.db")
+        database.start()
+        self.addCleanup(database.stop)
+        memory.init_database()
+        self.folder = self.root / "project"
+        self.folder.mkdir()
+        self.project_id = memory.register_project("Fixture", "Candidate review", self.folder)
+        self.project = memory.get_project(self.project_id)
+        self.session = memory.create_session("Fixture", "project", self.project_id)
+        self.path = self.folder / "book.xlsx"
+        workbook = Workbook()
+        workbook.active.title = "Data"
+        workbook["Data"]["A1"] = "Original"
+        workbook["Data"]["B2"] = 4
+        workbook.create_sheet("Notes")["A1"] = "Keep me"
+        workbook.save(self.path)
+        workbook.close()
+        self.before = self.path.read_bytes()
+        self.policy = Policy(workspace_read=False, project_read_roots=frozenset([str(self.folder)]))
+
+    def run_model(self, model, request=REQUEST, **options):
+        return run_task(request, model, project=self.project, policy=options.pop("policy", self.policy),
+            session_id=self.session, **options)
+
+    def state(self, identifier):
+        with memory.connect() as conn:
+            return conn.execute("SELECT state,review_hash FROM edit_proposals WHERE id=?", (identifier,)).fetchone()
+
+    def test_wrong_cell_is_withheld_then_corrected_before_human_approval(self):
+        model = ReviewModel([action("propose_workbook_changes", workbook_args(None)),
+                             action("propose_workbook_changes", workbook_args())])
+        result = self.run_model(model)
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual((result.model_calls, result.tool_calls), (4, 2))
+        self.assertEqual([receipt.status for receipt in result.receipts], ["failed", "succeeded"])
+        rejected, accepted = result.receipts
+        self.assertIn("cell_value: Data!B2", rejected.content)
+        self.assertIn("actual 4", rejected.content)
+        self.assertIn("unexpected Data!A1.value", rejected.content)
+        self.assertIn("withheld", str(model.messages[1]))
+        self.assertEqual(tuple(self.state(rejected.artifact["proposal_id"])), ("withheld", None))
+        with self.assertRaisesRegex(ValueError, "withheld"):
+            create_review(rejected.artifact["proposal_id"], self.project_id, self.session)
+        self.assertEqual(self.path.read_bytes(), self.before)
+        self.assertEqual(len(result.reviews), 1)
+        self.assertIn("EDIT worksheet: Data", model.requests[-1])
+        review = result.reviews[0]
+        self.assertEqual(review.proposal_id, accepted.artifact["proposal_id"])
+        approve_edit(review.proposal_id, review.token, self.project_id, self.session)
+        workbook = load_workbook(self.path)
+        try:
+            self.assertEqual(workbook["Data"]["B2"].value, 17)
+            self.assertEqual(workbook["Data"]["B2"].number_format, "0.00")
+            self.assertEqual(workbook["Data"]["A1"].value, "Original")
+            self.assertEqual(workbook["Notes"]["A1"].value, "Keep me")
+        finally:
+            workbook.close()
+
+    def test_semantic_feedback_can_correct_text_without_forcing_a_read(self):
+        def arguments(content):
+            return dict(relative_path="note.md", content=content, content_basis="generated", source_observations=[])
+        model = ReviewModel([action("propose_new_text_file", arguments("A formal greeting.")),
+                             action("propose_new_text_file", arguments("Hello, welcome aboard!"))], dict(checks=[]),
+            [dict(decision="revise", feedback="Use the requested friendly tone"), dict(decision="accept", feedback="Suitable")])
+        result = self.run_model(model, "Create a friendly welcome in note.md")
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([call[0] for call in model.calls], ["proposal_requirements", "proposal_review", "proposal_review"])
+        self.assertEqual(result.tool_calls, 2)
+        self.assertTrue(all(receipt.name == "propose_new_text_file" for receipt in result.receipts))
+        self.assertFalse((self.folder / "note.md").exists())
+        self.assertIn("friendly tone", str(model.messages[1]))
+
+    def test_new_evidence_can_reopen_an_identical_candidate_for_criticism(self):
+        (self.folder / "notes.txt").write_text("Owner: Priya", encoding="utf-8")
+        arguments = dict(relative_path="report.md", content="Owner: Priya", content_basis="generated", source_observations=[])
+        def sourced(messages):
+            identifier = next(message.tool_call_id for message in messages if getattr(message, "name", None) == "read_project_file")
+            return action("propose_new_text_file", {**arguments, "content_basis": "source_based", "source_observations": [identifier]})
+        model = ReviewModel([action("propose_new_text_file", arguments),
+            action("read_project_file", dict(relative_path="notes.txt")), sourced], dict(checks=[]),
+            [dict(decision="revise", feedback="The requested source-based claim needs observed notes"),
+             dict(decision="accept", feedback="The actual notes support the report")])
+        result = self.run_model(model, "Prepare report.md from notes.txt")
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([receipt.status for receipt in result.receipts], ["failed", "succeeded", "succeeded"])
+        self.assertEqual([call[0] for call in model.calls].count("proposal_review"), 2)
+        declared = [record for record in model.calls[-1][1] if record["role"] == "declared_source"]
+        self.assertEqual(len(declared), 1)
+        self.assertIn("Owner: Priya", declared[0]["content"])
+        self.assertFalse((self.folder / "report.md").exists())
+
+    def test_review_uses_stored_bytes_not_fabricated_tool_arguments(self):
+        registry = ToolRegistry()
+        registry.register(create_workbook_edit_tools(self.project_id, self.session)[0], Effect.PROJECT_READ, str(self.folder))
+        receipt = registry.call("propose_workbook_changes", workbook_args(None), self.policy, Budget())
+        receipt.arguments = workbook_args()  # A fabricated explanation cannot alter the actual candidate.
+        context = Context(ReviewModel(), self.policy, registry, Budget(), project=self.project, session_id=self.session)
+        ProposalReviewer(REQUEST, context)(receipt)
+        self.assertEqual(receipt.status, "failed")
+        self.assertIn("Data!B2", receipt.content)
+
+    def test_string_number_does_not_pass_numeric_value_check(self):
+        model = ReviewModel([action("propose_workbook_changes", workbook_args(value="17"))])
+        result = self.run_model(model, budget=Budget(max_models=2))
+        self.assertFalse(result.reviews)
+        self.assertIn("cell_value", result.receipts[0].content)
+        self.assertEqual(result.receipts[0].status, "failed")
+
+    def test_budget_exhaustion_withholds_the_candidate(self):
+        result = self.run_model(ReviewModel([action("propose_workbook_changes", workbook_args())]), budget=Budget(max_models=1))
+        self.assertEqual(result.model_calls, 1)
+        self.assertFalse(result.reviews)
+        self.assertEqual(tuple(self.state(result.receipts[0].artifact["proposal_id"])), ("withheld", None))
+        self.assertEqual(self.path.read_bytes(), self.before)
+
+    def test_cancellation_during_review_prevents_approval(self):
+        gate = SimpleNamespace(cancelled=False, can_request=lambda *args: False)
+        policy = Policy(workspace_read=False, project_read_roots=frozenset([str(self.folder)]), permission_gate=gate)
+        def cancel():
+            gate.cancelled = True
+            return workbook_requirements()
+        result = self.run_model(ReviewModel([action("propose_workbook_changes", workbook_args())], cancel), policy=policy)
+        self.assertFalse(result.reviews)
+        self.assertEqual(tuple(self.state(result.receipts[0].artifact["proposal_id"])), ("withheld", None))
+        self.assertEqual(result.tool_calls, 1)
+
+    def test_denied_read_never_prepares_or_reviews_a_candidate(self):
+        model = ReviewModel([action("propose_workbook_changes", workbook_args())])
+        gate = SimpleNamespace(cancelled=False, can_request=lambda *args: True, authorise=lambda *args, **kwargs: False)
+        result = self.run_model(model, policy=Policy(workspace_read=False, permission_gate=gate))
+        self.assertEqual((result.model_calls, result.tool_calls), (1, 0))
+        self.assertFalse(model.calls)
+        self.assertFalse(result.reviews)
+
+    def test_no_proposal_has_no_review_overhead(self):
+        model = ReviewModel([AIMessage(content="Hello")])
+        result = self.run_model(model, "Hello")
+        self.assertEqual(result.model_calls, 1)
+        self.assertFalse(model.calls)
+
+    def test_incomplete_review_output_fails_closed(self):
+        model = ReviewModel([action("propose_workbook_changes", workbook_args())])
+        original = model.structured_task
+        def incomplete(stage, *args, **kwargs):
+            response = original(stage, *args, **kwargs)
+            if stage == "proposal_review":
+                response.response_metadata["done_reason"] = "length"
+            return response
+        model.structured_task = incomplete
+        result = self.run_model(model)
+        self.assertFalse(result.reviews)
+        self.assertEqual(tuple(self.state(result.receipts[0].artifact["proposal_id"])), ("withheld", None))
+
+    def test_external_file_change_during_review_cannot_receive_an_approval_token(self):
+        def external_change():
+            self.path.write_bytes(b"Changed by another application")
+            return dict(decision="accept", feedback="Candidate was suitable")
+        model = ReviewModel([action("propose_workbook_changes", workbook_args())], verdicts=[external_change])
+        result = self.run_model(model)
+        self.assertFalse(result.reviews)
+        self.assertEqual(result.status, "failed")
+        self.assertIsNone(self.state(result.receipts[0].artifact["proposal_id"])[1])
+        self.assertEqual(self.path.read_bytes(), b"Changed by another application")
+
+    def test_text_predicates_compare_actual_before_and_after_content(self):
+        row = dict(relative_path="note.md", before_data=b"Retain this sentence.\n", after_data=b"Required wording.\n")
+        checks = [check("text_contains", value="Required wording."), check("preserve_text", value="Retain this sentence.")]
+        failures = deterministic_checks(row, checks)
+        self.assertEqual(len(failures), 1)
+        self.assertTrue(failures[0].startswith("preserve_text"))
+
+    def test_grounding_refuses_invented_request_ids_and_cell_addresses(self):
+        with self.assertRaisesRegex(ValueError, "source_id"):
+            validate_contract([check("cell_value", "Data", "B2", 17, "Invented source")], [REQUEST])
+        with self.assertRaisesRegex(ValueError, "cell"):
+            validate_contract([check("cell_value", "Data", "A1", 17)], [REQUEST])
+        validate_contract([check("cell_value", "Data", "B3", 17, "previous_1")], ["Do it", "Set B2:B4"])
+
+    def test_oversized_candidate_is_not_silently_shortened_for_the_critic(self):
+        from context_budget import ContextBudgetError
+        from local_model import LocalAgentModel
+        chat = Mock(model="qwen3:4b")
+        context = Context(LocalAgentModel(chat), self.policy, ToolRegistry(), Budget(), project=self.project, session_id=self.session)
+        reviewer = ProposalReviewer(REQUEST, context)
+        with self.assertRaises(ContextBudgetError):
+            reviewer.call("proposal_review", VERDICT, "Assess the complete candidate", [dict(role="candidate", content="X" * 50000)])
+        chat.invoke.assert_not_called()
+        self.assertEqual(context.budget.models, 1)
+
+    def test_preservation_checks_detect_changes_to_an_unrelated_sheet(self):
+        registry = ToolRegistry()
+        registry.register(create_workbook_edit_tools(self.project_id, self.session)[0], Effect.PROJECT_READ, str(self.folder))
+        receipt = registry.call("propose_workbook_changes", dict(relative_path="book.xlsx",
+            changes=dict(sheet_name="Notes", start_cell="A1", values=[["Changed"]])), self.policy, Budget())
+        row = inspect_proposal(receipt.artifact["proposal_id"], self.project_id, self.session)
+        failures = deterministic_checks(row, workbook_requirements()["checks"])
+        self.assertTrue(any("preserve_sheet" in failure for failure in failures))
+        self.assertTrue(any("preserve_other_cells" in failure for failure in failures))
+
+    def test_sheet_preservation_distinguishes_boolean_true_from_numeric_one(self):
+        workbook = Workbook()
+        workbook.active.title = "Notes"
+        workbook["Notes"]["A1"] = True
+        before, after = BytesIO(), BytesIO()
+        workbook.save(before)
+        workbook["Notes"]["A1"] = 1
+        workbook.save(after)
+        workbook.close()
+        failures = deterministic_checks(dict(relative_path="book.xlsx", before_data=before.getvalue(), after_data=after.getvalue()),
+            [check("preserve_sheet", "Notes")])
+        self.assertEqual(len(failures), 1)
+
+    def test_correction_limit_does_not_reset_model_or_tool_budgets(self):
+        registry, model, budget = ToolRegistry(), ReviewModel(), Budget(max_models=12)
+        registry.register(create_workbook_edit_tools(self.project_id, self.session)[0], Effect.PROJECT_READ, str(self.folder))
+        context = Context(model, self.policy, registry, budget, project=self.project, session_id=self.session)
+        registry.proposal_review = ProposalReviewer(REQUEST, context)
+        for value in (11, 12, 13, 14):
+            receipt = registry.call("propose_workbook_changes", workbook_args(value=value), self.policy, budget)
+            self.assertEqual(receipt.status, "failed")
+        self.assertIn("correction limit", receipt.content)
+        self.assertEqual((budget.models, budget.tools), (1, 4))
+        self.assertTrue(all(self.state(item.artifact["proposal_id"])[0] == "withheld" for item in registry.history))
+
+    def test_incomplete_requirement_is_not_frozen_as_an_impossible_contract(self):
+        responses = iter([dict(checks=[check("path", value="")]), workbook_requirements()])
+        model = ReviewModel([action("propose_workbook_changes", workbook_args()),
+                             action("propose_workbook_changes", workbook_args())], lambda: next(responses))
+        result = self.run_model(model)
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertIn("expected relative filename", result.receipts[0].content)
+        self.assertEqual([call[0] for call in model.calls].count("proposal_requirements"), 2)
+        self.assertEqual([receipt.status for receipt in result.receipts], ["failed", "succeeded"])
+
+    def test_unchanged_candidate_retains_actionable_failure_feedback(self):
+        registry, model, budget = ToolRegistry(), ReviewModel(), Budget()
+        registry.register(create_workbook_edit_tools(self.project_id, self.session)[0], Effect.PROJECT_READ, str(self.folder))
+        context = Context(model, self.policy, registry, budget, project=self.project, session_id=self.session)
+        registry.proposal_review = ProposalReviewer(REQUEST, context)
+        for _ in range(2):
+            receipt = registry.call("propose_workbook_changes", workbook_args(None), self.policy, budget)
+        self.assertIn("already withheld", receipt.content)
+        self.assertIn("cell_value: Data!B2", receipt.content)
+        self.assertEqual(budget.models, 1)
+
+    def test_delegated_worker_recovers_from_a_withheld_candidate(self):
+        from test_delegation import ScriptedModel, goal, task, plan
+        def prepared(arguments):
+            return dict(status="result", text="", source_observations=[], facts=[], arguments=arguments)
+        model = ScriptedModel([plan([goal("change", path="book.xlsx", sources=False, facts=())],
+            [task("write", "tool", "propose_workbook_changes", produces=["change"], specialist="operate")]),
+            prepared(workbook_args(None)), workbook_requirements(),
+            dict(action="retry", tasks=[], text="Supply the missing B2 start cell"), prepared(workbook_args()),
+            dict(decision="accept", feedback="Matches the requested cell and preservation")])
+        result = self.run_model(model, capability="delegated", budget=Budget(max_models=12))
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual([receipt.status for receipt in result.receipts], ["failed", "succeeded"])
+        self.assertEqual(result.plan["goals"][0]["status"], "awaiting_approval")
+        self.assertEqual(len(result.reviews), 1)
+        self.assertEqual(self.path.read_bytes(), self.before)
+        self.assertEqual([call[0] for call in model.calls].count("proposal_requirements"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -62,7 +62,11 @@ flowchart TB
     Readers --> Evidence[Source observations and visible coverage]
     Evidence --> Adapter
     Proposals -->|Store proposed bytes; no file write| Database[(Private SQLite store)]
-    Proposals --> Review[Host-generated complete change review]
+    Proposals --> Requirements[Autonomous candidates: requirement predicates and local model criticism]
+    Requirements -->|Suitable candidate| Review[Host-generated complete change review]
+    Requirements -->|Withheld: bounded correction| Adapter
+    Requirements -->|Withheld: worker recovery| Delegation
+    Proposals -->|Explicit CLI operands| Review
     Review <-->|Separate write approval| Host
     Review -->|Explicit approval only| Apply[Freshness checks, replacement and byte verification]
     Apply --> Files
@@ -92,6 +96,7 @@ approval and rollback operations over the same edit lifecycle.
 | `records.py`, `diagnostics.py` | Shared host records and model-stage diagnostics, without private reasoning. |
 | `source_helpers.py`, `source_inspection.py` | Source schemas, citation coverage and bounded static Python facts. |
 | `editing.py`, `edit_actions.py` | Stored proposals, complete reviews, approval tokens, backups, verified writes and rollback. |
+| `proposal_review.py` | Pre-approval requirements, checks against stored candidate bytes and fallible local model criticism for autonomous proposals. |
 | `file_results.py` | Saved-result buttons and scoped, byte-checked Windows file/folder opening. |
 | `web_tools.py`, `mcp_adapter.py` | Restricted public-page retrieval and the reviewed local Git MCP profile. |
 | `memory.py` | SQLite projects, sessions, run records and tool events. |

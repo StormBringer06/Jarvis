@@ -222,6 +222,14 @@ already-applied change cannot assume that a pending proposal has been written;
 the plan may remain partial and require a follow-up turn after approval. This
 release does not add automatic post-write task resumption or crash recovery.
 
+Autonomous proposals also pass the shared [requirement review](proposal-review.md)
+before becoming successful proposal receipts. Native predicates inspect actual
+stored candidate bytes; a focused model critic assesses remaining requirements.
+Withheld candidates cannot satisfy a goal or obtain an approval token. Their
+specific feedback enters normal worker recovery, with fixed extracted checks,
+three review attempts per target and the unchanged shared task budgets. A model
+critic can still make mistakes; passing this step does not certify correctness.
+
 ## Budgets, persistence and UI
 
 Direct work retains the six-model-call default. Interactive chat/CLI permits a

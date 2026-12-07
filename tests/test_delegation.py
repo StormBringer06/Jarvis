@@ -73,6 +73,11 @@ class ScriptedModel:
 
 class DelegationTests(unittest.TestCase):
     def setUp(self):
+        # Execution fixtures isolate an accepted candidate review. The real
+        # review/correction boundary is exercised in test_proposal_review.
+        review = patch("proposal_review.ProposalReviewer.check", return_value=dict(accepted=True, feedback="Fixture accepted"))
+        review.start()
+        self.addCleanup(review.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

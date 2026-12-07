@@ -158,6 +158,15 @@ interpretations rather than a complete formal specification of arbitrary request
 
 ## Execution and verification are separate
 
+Autonomously prepared file changes pass through the shared registry's
+[pre-approval requirement review](proposal-review.md). A local model extracts
+supported predicates from the request without seeing candidate contents; native
+code checks the stored bytes and a focused model critic assesses remaining
+requirements. Withheld candidates receive no approval token and return correction
+feedback through the existing direct/delegated worker paths. Model acceptance
+remains fallible; only the human can authorise a write. Reads, answers and explicit
+CLI operations with supplied operands retain their existing paths.
+
 | Result | Meaning |
 | --- | --- |
 | `answered` / `unverified` | A general model answer was produced; no correctness certificate |

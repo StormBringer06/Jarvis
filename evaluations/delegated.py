@@ -47,12 +47,13 @@ def run(args):
     if installed is None:
         raise SystemExit("qwen3:4b is not installed; no model was downloaded")
     sources = ("delegation.py", "local_model.py", "coordinator.py", "capabilities.py", "records.py", "memory.py",
-        "evaluations/delegated.py", "evaluations/suite.py")
+        "editing.py", "workbook_changes.py", "proposal_review.py", "evaluations/delegated.py", "evaluations/suite.py")
     report = dict(started_at=datetime.now(timezone.utc).isoformat(), seed=args.seed,
         model=dict(name=installed.model, digest=installed.digest),
         git_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         source_sha256={name: sha256((ROOT / name).read_bytes()).hexdigest() for name in sources},
-        reference_sha256={name: sha256((args.reference_root / name).read_bytes()).hexdigest() for name in sources}
+        reference_sha256={name: sha256((args.reference_root / name).read_bytes()).hexdigest()
+            if (args.reference_root / name).is_file() else None for name in sources}
             if args.reference_root else None,
         configuration=dict(profiles=args.profiles, cases=args.cases, repetitions=args.repetitions,
             timeout_seconds=args.timeout, context_tokens=12288, output_tokens=4096, max_tools=20,

@@ -25,6 +25,10 @@ from sessions import ChatSession, command
 
 class EditTests(unittest.TestCase):
     def setUp(self):
+        # Existing fixtures isolate the edit lifecycle after candidate acceptance.
+        review = patch("proposal_review.ProposalReviewer.check", return_value=dict(accepted=True, feedback="Fixture accepted"))
+        review.start()
+        self.addCleanup(review.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)

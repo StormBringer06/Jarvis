@@ -1,5 +1,6 @@
 """Trace synthetic workbook trials with normal and fixture-controlled allocation."""
 import argparse
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -12,7 +13,8 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ("delegation.py", "local_model.py", "coordinator.py", "memory.py", "workbook_changes.py", "evaluations/suite.py")
+SOURCES = ("delegation.py", "local_model.py", "coordinator.py", "memory.py", "workbook_changes.py",
+    "capabilities.py", "editing.py", "proposal_review.py", "evaluations/suite.py")
 
 
 def allocation():
@@ -31,19 +33,21 @@ def worker(args):
     from capabilities import Budget
     from delegation import Delegation
     from evaluations.suite import run_case
-    original_call, original_failure, original_plan = Delegation.call, Delegation.record_failure, Delegation.plan
+    original_failure, original_plan = Delegation.record_failure, Delegation.plan
     used = False
     def diagnostic(**event):
         print(json.dumps(dict(kind="diagnostic", **event), default=str), flush=True)
-    def call(self, stage, *values, **options):
-        diagnostic(stage=stage, phase="begin", tool=options.get("selected_tool"))
-        try:
-            result = original_call(self, stage, *values, **options)
-            diagnostic(stage=stage, phase="returned", tool=options.get("selected_tool"), result=result)
-            return result
-        except Exception as error:
-            diagnostic(stage=stage, phase="error", error_type=type(error).__name__, message=str(error)[:500])
-            raise
+    def traced(original):
+        def call(self, stage, *values, **options):
+            diagnostic(stage=stage, phase="begin", tool=options.get("selected_tool"))
+            try:
+                result = original(self, stage, *values, **options)
+                diagnostic(stage=stage, phase="returned", tool=options.get("selected_tool"), result=result)
+                return result
+            except Exception as error:
+                diagnostic(stage=stage, phase="error", error_type=type(error).__name__, message=str(error)[:500])
+                raise
+        return call
     def failure(self, node, error):
         diagnostic(stage="host_rejection", code=error.code, message=str(error)[:500],
             tool=node.get("active_tool", node["tool"]), scope=node["tools"], goals=self.required(node))
@@ -61,7 +65,12 @@ def worker(args):
         fixtures.append(fixture)
         fixture.turn_options = lambda: dict(capability="delegated", budget=Budget(max_models=args.budget))
     with tempfile.TemporaryDirectory(prefix="jarvis-workbook-diagnostic-") as directory:
-        with patch.object(Delegation, "call", call), patch.object(Delegation, "record_failure", failure):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(Delegation, "call", traced(Delegation.call)))
+            stack.enter_context(patch.object(Delegation, "record_failure", failure))
+            if (args.runtime_root / "proposal_review.py").is_file():
+                from proposal_review import ProposalReviewer
+                stack.enter_context(patch.object(ProposalReviewer, "call", traced(ProposalReviewer.call)))
             if args.mode == "controlled":
                 with patch.object(Delegation, "plan", plan), patch.object(Delegation, "check_goals", accepted):
                     result = run_case("spreadsheet_edit", "non_reasoning", args.repetition, args.seed, Path(directory), configure_fixture=configure)
@@ -96,7 +105,8 @@ def run(args):
         budget=args.budget, deadline_seconds=args.timeout, seed=args.seed, repetitions=args.repetitions,
         controlled_method="Injected accepted outcomes and one scoped worker; planning/checking generation excluded from its call count",
         diagnostic_sha256=sha256(Path(__file__).read_bytes()).hexdigest(),
-        source_sha256={label: {name: sha256((root / name).read_bytes()).hexdigest() for name in SOURCES} for label, root in roots}, trials=[])
+        source_sha256={label: {name: sha256((root / name).read_bytes()).hexdigest() if (root / name).is_file() else None
+            for name in SOURCES} for label, root in roots}, trials=[])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     def save():
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

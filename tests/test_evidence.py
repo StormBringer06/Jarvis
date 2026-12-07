@@ -18,6 +18,10 @@ from project_tools import create_project_tools
 
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
+        # Existing fixtures isolate source provenance after candidate acceptance.
+        review = patch("proposal_review.ProposalReviewer.check", return_value=dict(accepted=True, feedback="Fixture accepted"))
+        review.start()
+        self.addCleanup(review.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)

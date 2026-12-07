@@ -491,6 +491,11 @@ def route(state: State):
 def execute(state: State):
     capability = CAPABILITIES.get(state["capability"])
     context = state["context"]
+    # Explicit CLI operations already supply their operands. Autonomous changes
+    # use the common candidate gate, including proposals after a scope transition.
+    if state["capability"] in {"general", "delegated"} or (state["capability"] == "propose_edit" and context.edit_file is None):
+        from proposal_review import ProposalReviewer
+        context.registry.proposal_review = ProposalReviewer(state["task"], context)
     if capability is None:
         result = TaskResult(state["capability"], "unsupported", "unverified", "This capability is not installed.")
     else:

@@ -156,3 +156,7 @@ The [workbook diagnosis](workbook-diagnosis.md) traces structured allocation,
 worker arguments and host rejections, with a controlled-worker comparison that
 separates planning faults from spreadsheet execution. It records both concrete
 contract corrections and remaining incorrect proposals and planning failures.
+
+The [pre-approval review evaluation](proposal-review.md) adds adversarial
+candidate checks and repeats normal/controlled spreadsheet trials. Review calls
+share the existing model budget; a withheld proposal is not a completed edit.

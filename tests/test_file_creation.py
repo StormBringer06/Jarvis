@@ -18,6 +18,10 @@ from file_results import files_for_runs, open_result
 
 class FileCreationTests(unittest.TestCase):
     def setUp(self):
+        # These fixtures isolate creation and approval after candidate acceptance.
+        review = patch("proposal_review.ProposalReviewer.check", return_value=dict(accepted=True, feedback="Fixture accepted"))
+        review.start()
+        self.addCleanup(review.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)

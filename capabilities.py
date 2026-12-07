@@ -133,6 +133,7 @@ class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, RegisteredTool] = {}
         self.history: list[Receipt] = []
+        self.proposal_review = None
 
     def register(self, tool, effect: Effect, root: str | None = None, *, permission_url=None, permission_query=None):
         if tool.name in self._tools:
@@ -189,7 +190,7 @@ class ToolRegistry:
             raise ValueError("Unknown source observation; use IDs from successful current-task evidence")
         return [records[identifier] for identifier in identifiers]
 
-    def call_batch(self, calls: list[dict], policy: Policy, budget: Budget) -> list[Receipt]:
+    def call_batch(self, calls: list[dict], policy: Policy, budget: Budget, *, proposal_sources=()) -> list[Receipt]:
         # Resolve every requested ID, including rejected batches; never partially execute one.
         over_budget = len(calls) > budget.max_tools - budget.tools
         results = []
@@ -236,6 +237,10 @@ class ToolRegistry:
             except Exception as exc:
                 results.append(Receipt(call["id"], name, effect, "failed",
                                        f"{type(exc).__name__}: {exc}"))
+            results[-1].arguments = dict(call.get("args", {}))
+            if results[-1].status == "succeeded" and results[-1].artifact.get("kind") == "edit_proposal" and self.proposal_review:
+                results[-1].artifact["delegation_sources"] = list(proposal_sources)
+                self.proposal_review(results[-1])
             policy.report_progress("tool_complete" if results[-1].status == "succeeded" else "tool_failed",
                                    "Operation finished" if results[-1].status == "succeeded" else "Operation could not finish")
             results[-1].arguments = dict(call.get("args", {}))
