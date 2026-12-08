@@ -13,6 +13,8 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from evaluations.process_guard import run_worker
 SOURCES = ("delegation.py", "local_model.py", "coordinator.py", "memory.py", "workbook_changes.py",
     "capabilities.py", "editing.py", "proposal_review.py", "recovery.py", "evaluations/suite.py")
 
@@ -121,7 +123,7 @@ def run(args):
                     "--mode", mode, "--repetition", str(repetition), "--seed", str(args.seed), "--budget", str(args.budget)]
                 started = time.monotonic()
                 try:
-                    completed = subprocess.run(command, cwd=root, capture_output=True, timeout=args.timeout,
+                    completed = run_worker(command, cwd=root, timeout=args.timeout,
                         env={**os.environ, "PYTHONHASHSEED": str(args.seed)})
                     records = events(completed.stdout)
                     result = next((event["result"] for event in reversed(records) if event.get("kind") == "result"), None)

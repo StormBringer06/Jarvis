@@ -4,6 +4,7 @@ Experimental adapters only: production defaults and dispatch remain unchanged.
 All execution uses suite fixtures, real permissions and separately reviewed writes.
 """
 import argparse
+from evaluations.process_guard import run_worker
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -182,7 +183,7 @@ def run(args):
                         "--fixture-root", str(Path(directory) / f"sample-{len(report['results']):04d}")]
                     started = time.monotonic()
                     try:
-                        completed = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=args.timeout)
+                        completed = run_worker(command, cwd=ROOT, timeout=args.timeout)
                         events = parse_events(completed.stdout)
                         result = next((event["result"] for event in reversed(events) if event["kind"] == "result"), None)
                         if completed.returncode or result is None:

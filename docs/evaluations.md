@@ -171,3 +171,6 @@ prerequisites, and matched simple/complex cases at the existing budgets.
 The [tool precision comparison](tool-recovery-precision.md) repeats the original
 edit alongside new workbook destinations and exact text replacements, using a
 common fixture runner against the preceding runtime at unchanged budgets.
+
+The [timeout and new-task follow-up](evaluation-timeouts.md) describes process
+tree cleanup and a comparison using interactive response-mode budgets.

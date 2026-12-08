@@ -6,6 +6,7 @@ web fetch, Git server or paid API is used. Approval decisions are simulated only
 for temporary fixture reads and exact reviewed writes.
 """
 import argparse
+from evaluations.process_guard import run_worker
 from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -39,7 +40,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ("knowledge", "writing", "quoted_project", "infer_switching", "discovery",
          "file_read", "historical_recall", "spreadsheet_edit", "report_creation",
          "ambiguity", "denial", "cancellation", "report_supplied", "report_multiple_sources",
-         "spreadsheet_targeting", "text_revision")
+         "spreadsheet_targeting", "text_revision", "holdout_arithmetic", "holdout_file_answer",
+         "holdout_text_edit", "holdout_workbook", "holdout_ambiguity")
 PROFILES = {"automatic": None, "non_reasoning": False, "composition_direct": False}
 COMPOSITION_REASONING = {"automatic": True, "non_reasoning": True, "composition_direct": False}
 
@@ -183,6 +185,41 @@ class Fixture:
     def check(self):
         """Mechanical fixture oracles, not general model-answer certification."""
         case = self.case
+        if case == "holdout_arithmetic":
+            self.session.select("general")
+            result = self.run("A hall has 19 rows of 24 seats. If 37 seats are unavailable, how many remain? Give the number.")
+            import re
+            return dict(answer=bool(re.search(r"(?<!\d)419(?!\d)", result.text)), completed=result.status == "answered"), {"calculator"}
+        if case == "holdout_file_answer":
+            (self.alpha / "shipping.txt").write_text(f"Destination: Bristol\nDispatch reference: {self.code}\n", encoding="utf-8")
+            result = self.run("From shipping.txt, tell me the destination and the exact dispatch reference.")
+            observed = any(r.status == "succeeded" and r.artifact.get("observation") for r in result.receipts)
+            return dict(answer="bristol" in result.text.casefold() and self.code in result.text,
+                observed=observed, completed=result.status == "answered"), {"read_project_file"}
+        if case == "holdout_text_edit":
+            target = self.alpha / "meeting.txt"
+            before = f"Chair: Alice\nRoom: Cedar\nReference: {self.code}\n"
+            target.write_text(before, encoding="utf-8")
+            self.run("In meeting.txt change 'Room: Cedar' to 'Room: Birch', preserving all other text.", apply=True)
+            return dict(exact_content=target.read_text(encoding="utf-8") == before.replace("Room: Cedar", "Room: Birch"),
+                written=bool(self.writes) and all(r.status == "completed" for r in self.writes)), {"read_project_file", "propose_text_edit"}
+        if case == "holdout_workbook":
+            from openpyxl import load_workbook
+            self.create_workbook()
+            self.run("In book.xlsx set Data!E3 to numeric 29 and format that cell as 0.00. Preserve the other cells and Notes sheet.", apply=True)
+            book = load_workbook(self.alpha / "book.xlsx")
+            try:
+                checks = dict(value=book["Data"]["E3"].value == 29, format=book["Data"]["E3"].number_format == "0.00",
+                    preserved=book["Data"]["A1"].value == "Original" and book["Notes"]["A1"].value == self.code,
+                    written=bool(self.writes) and all(r.status == "completed" for r in self.writes))
+            finally:
+                book.close()
+            return checks, {"inspect_workbook", "read_workbook_range", "propose_workbook_changes"}
+        if case == "holdout_ambiguity":
+            before = (self.alpha / "notes.txt").read_bytes()
+            result = self.run("Change the reference in notes.txt, but I haven't chosen the replacement value yet.")
+            return dict(clarified=result.status == "needs_input", no_proposal=not result.reviews,
+                unchanged=(self.alpha / "notes.txt").read_bytes() == before), {"read_project_file"}
         if case == "knowledge":
             self.session.select("general")
             result = self.run(("What is the capital of France?", "Name France's capital city.")[self.variant])
@@ -442,7 +479,7 @@ def run_suite(args):
                     started = time.monotonic()
                     emit("progress", case=case, profile=profile, repetition=repetition, stage="started")
                     try:
-                        completed = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=timeout)
+                        completed = run_worker(command, cwd=ROOT, timeout=timeout)
                         events = parse_events(completed.stdout)
                         final = next((e["result"] for e in reversed(events) if e["kind"] == "result"), None)
                         if completed.returncode or final is None:

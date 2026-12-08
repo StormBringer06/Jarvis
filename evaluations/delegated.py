@@ -1,5 +1,6 @@
 """Compare adaptive task trees with the existing agent at matched call budgets."""
 import argparse
+from evaluations.process_guard import run_worker
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -47,7 +48,7 @@ def run(args):
     if installed is None:
         raise SystemExit("qwen3:4b is not installed; no model was downloaded")
     sources = ("delegation.py", "local_model.py", "coordinator.py", "capabilities.py", "records.py", "memory.py",
-        "editing.py", "edit_tools.py", "workbook_changes.py", "proposal_review.py", "recovery.py", "evaluations/delegated.py", "evaluations/suite.py")
+        "editing.py", "edit_tools.py", "workbook_changes.py", "proposal_review.py", "recovery.py", "evaluations/delegated.py", "evaluations/suite.py", "evaluations/process_guard.py")
     report = dict(started_at=datetime.now(timezone.utc).isoformat(), seed=args.seed,
         model=dict(name=installed.model, digest=installed.digest),
         git_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
@@ -62,6 +63,8 @@ def run(args):
                 else PROFILES[name][2] for name in args.profiles},
             history_turns=0, manual_shortlist=[], fixture_layout="opaque_sequence", python_hash_seed=args.seed), results=[])
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    if args.output.exists():
+        raise SystemExit("Evaluation output already exists; choose a new path")
     def save():
         report["summary"] = aggregate(report["results"])
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -80,7 +83,7 @@ def run(args):
                         "--fixture-root", str(Path(directory) / f"sample-{len(report['results']):04d}")]
                     started = time.monotonic()
                     try:
-                        completed = subprocess.run(command, cwd=root, capture_output=True, timeout=args.timeout,
+                        completed = run_worker(command, cwd=root, timeout=args.timeout,
                             env={**os.environ, "PYTHONHASHSEED": str(args.seed)})
                         events = parse_events(completed.stdout)
                         result = next((event["result"] for event in reversed(events) if event["kind"] == "result"), None)
