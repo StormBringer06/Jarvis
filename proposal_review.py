@@ -206,9 +206,13 @@ class ProposalReviewer:
         references = [dict(role="request_context", content=json.dumps(dict(previous_user_requests=previous, current_request_id="current",
             agreed_goals=goals, branch_target=row["relative_path"],
             note="Earlier requests resolve references only; latest request governs. Goals are fallible interpretations.")))]
+        schema = deepcopy(REQUIREMENTS)
+        workbook = PurePosixPath(row["relative_path"]).suffix.casefold() == ".xlsx"
+        kinds = (["path", "cell_value", "cell_formula", "cell_format", "cell_bold", "preserve_sheet", "preserve_other_cells"]
+                 if workbook else ["path", "text_contains", "preserve_text"])
+        schema["properties"]["checks"]["items"]["properties"]["kind"]["enum"] = kinds
+        schema["properties"]["checks"]["items"]["properties"]["source_id"] = dict(type="string", enum=["current", *previous])
         if key not in self.contracts:
-            schema = deepcopy(REQUIREMENTS)
-            schema["properties"]["checks"]["items"]["properties"]["source_id"] = dict(type="string", enum=["current", *previous])
             result = self.call("proposal_requirements", schema,
                 "Extract explicit, mechanically checkable requirements from the original user request, without seeing a candidate. "
                 "Return checks for exact file path, worksheet/cell value, formula, number format, bold, preservation of a sheet "
@@ -218,6 +222,11 @@ class ProposalReviewer:
                 "For independently requested files, extract only this branch's requirements, not other files' deliverables. "
                 "If this branch target substitutes an unrequested file, retain the requested path as a path check. "
                 "Do not invent literal text for creative writing or convert paraphrased meaning to text_contains. "
+                "All text_contains checks describe text required in the finished file. When replacing text, "
+                "the old text is a match for the operation, not a requirement to retain it afterwards; "
+                "the replacement is the intended finished text. Use preserve_text only for text explicitly "
+                "required to remain unchanged. General preservation of surrounding text is reviewed in the candidate diff. "
+                "Choose only check kinds allowed by the schema for this artefact type. "
                 "Use cell_value for numeric/string/bool/null values, cell_formula for =formulas, cell_format for number formats. "
                 "For preserve_sheet use sheet; for preserve_other_cells allowed changes come from cell checks. "
                 "Cell checks use a single A1 cell address and exact sheet, expanding small explicitly specified ranges when useful. "

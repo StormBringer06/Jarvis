@@ -150,6 +150,28 @@ class ProposalReviewTests(unittest.TestCase):
         self.assertFalse((self.folder / "note.md").exists())
         self.assertIn("friendly tone", str(model.messages[1]))
 
+    def test_text_replacement_is_reviewed_and_approved_with_surrounding_content_intact(self):
+        for old, new in (("Room: Cedar", "Room: Birch"), ("Chair: Alice", "Chair: Morgan")):
+            with self.subTest(old=old):
+                path = self.folder / "meeting.txt"
+                original = "Chair: Alice\nRoom: Cedar\nReference: keep\n"
+                path.write_text(original, encoding="utf-8")
+                model = ReviewModel([action("propose_text_edit", dict(relative_path="meeting.txt", old_text=old, new_text=new))],
+                    dict(checks=[check("text_contains", value=new)]))
+                original_structured = model.structured_task
+                def inspect(stage, schema, *args, **kwargs):
+                    if stage == "proposal_requirements":
+                        kinds = schema["properties"]["checks"]["items"]["properties"]["kind"]["enum"]
+                        self.assertEqual(kinds, ["path", "text_contains", "preserve_text"])
+                    return original_structured(stage, schema, *args, **kwargs)
+                model.structured_task = inspect
+                result = self.run_model(model, f"In meeting.txt replace '{old}' with '{new}', preserving other text.")
+                self.assertEqual(result.status, "needs_approval", result.text)
+                self.assertEqual(path.read_text(encoding="utf-8"), original)
+                review = result.reviews[0]
+                approve_edit(review.proposal_id, review.token, self.project_id, self.session)
+                self.assertEqual(path.read_text(encoding="utf-8"), original.replace(old, new))
+
     def test_followup_review_binds_the_saved_user_task_field(self):
         requirements = workbook_requirements()
         for item in requirements["checks"]:

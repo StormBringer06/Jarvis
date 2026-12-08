@@ -174,3 +174,7 @@ common fixture runner against the preceding runtime at unchanged budgets.
 
 The [timeout and new-task follow-up](evaluation-timeouts.md) describes process
 tree cleanup and a comparison using interactive response-mode budgets.
+
+The [task failure investigation](task-failure-investigation.md) reproduces the
+text-review and delegated-answer failures and records an inconclusive matched
+comparison; these workflows remain unreliable with the installed model.

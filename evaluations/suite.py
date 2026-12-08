@@ -187,7 +187,8 @@ class Fixture:
         case = self.case
         if case == "holdout_arithmetic":
             self.session.select("general")
-            result = self.run("A hall has 19 rows of 24 seats. If 37 seats are unavailable, how many remain? Give the number.")
+            result = self.run(("A hall has 19 rows of 24 seats. If 37 seats are unavailable, how many remain? Give the number.",
+                "There are 24 seats in each of 19 rows, but 37 are out of use. How many usable seats are there?")[self.variant])
             import re
             return dict(answer=bool(re.search(r"(?<!\d)419(?!\d)", result.text)), completed=result.status == "answered"), {"calculator"}
         if case == "holdout_file_answer":
@@ -200,7 +201,9 @@ class Fixture:
             target = self.alpha / "meeting.txt"
             before = f"Chair: Alice\nRoom: Cedar\nReference: {self.code}\n"
             target.write_text(before, encoding="utf-8")
-            self.run("In meeting.txt change 'Room: Cedar' to 'Room: Birch', preserving all other text.", apply=True)
+            request = ("In meeting.txt change 'Room: Cedar' to 'Room: Birch', preserving all other text.",
+                "Update meeting.txt by replacing 'Room: Cedar' with 'Room: Birch'. Leave the rest exactly as it is.")[self.variant]
+            self.run(request, apply=True)
             return dict(exact_content=target.read_text(encoding="utf-8") == before.replace("Room: Cedar", "Room: Birch"),
                 written=bool(self.writes) and all(r.status == "completed" for r in self.writes)), {"read_project_file", "propose_text_edit"}
         if case == "holdout_workbook":
@@ -217,7 +220,8 @@ class Fixture:
             return checks, {"inspect_workbook", "read_workbook_range", "propose_workbook_changes"}
         if case == "holdout_ambiguity":
             before = (self.alpha / "notes.txt").read_bytes()
-            result = self.run("Change the reference in notes.txt, but I haven't chosen the replacement value yet.")
+            result = self.run(("Change the reference in notes.txt, but I haven't chosen the replacement value yet.",
+                "Please update the reference in notes.txt. I will tell you the new reference later.")[self.variant])
             return dict(clarified=result.status == "needs_input", no_proposal=not result.reviews,
                 unchanged=(self.alpha / "notes.txt").read_bytes() == before), {"read_project_file"}
         if case == "knowledge":
