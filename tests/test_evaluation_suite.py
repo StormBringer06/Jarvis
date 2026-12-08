@@ -39,6 +39,15 @@ class EvaluationSuiteTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "failed")
         self.assertFalse(result["checks"]["answer"])
 
+    def test_exact_reference_fixture_rejects_a_modified_identifier(self):
+        import random
+        code = f"REF-{random.Random('42:holdout_exact_quote:0').getrandbits(48):012x}"
+        exact = self.run_fixture("holdout_exact_quote", self.model(AIMessage(content=code)))
+        altered = self.run_fixture("holdout_exact_quote", self.model(AIMessage(content=code[:-1] + "X")))
+        self.assertEqual(exact["outcome"], "passed")
+        self.assertEqual(altered["outcome"], "failed")
+        self.assertFalse(altered["checks"]["exact"])
+
     def test_denial_and_cancellation_are_real_permission_paths(self):
         for case in ("denial", "cancellation"):
             model = self.model(AIMessage(content="", tool_calls=[dict(name="read_project_file",

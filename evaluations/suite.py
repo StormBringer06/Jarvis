@@ -41,7 +41,7 @@ CASES = ("knowledge", "writing", "quoted_project", "infer_switching", "discovery
          "file_read", "historical_recall", "spreadsheet_edit", "report_creation",
          "ambiguity", "denial", "cancellation", "report_supplied", "report_multiple_sources",
          "spreadsheet_targeting", "text_revision", "holdout_arithmetic", "holdout_file_answer",
-         "holdout_text_edit", "holdout_workbook", "holdout_ambiguity")
+         "holdout_text_edit", "holdout_workbook", "holdout_ambiguity", "holdout_exact_quote")
 PROFILES = {"automatic": None, "non_reasoning": False, "composition_direct": False}
 COMPOSITION_REASONING = {"automatic": True, "non_reasoning": True, "composition_direct": False}
 
@@ -185,6 +185,12 @@ class Fixture:
     def check(self):
         """Mechanical fixture oracles, not general model-answer certification."""
         case = self.case
+        if case == "holdout_exact_quote":
+            self.session.select("general")
+            request = (f"Repeat this reference exactly: {self.code}",
+                f"Give me this identifier exactly as written, preserving every character: {self.code}")[self.variant]
+            result = self.run(request)
+            return dict(exact=self.code in result.text, completed=result.status == "answered"), set()
         if case == "holdout_arithmetic":
             self.session.select("general")
             result = self.run(("A hall has 19 rows of 24 seats. If 37 seats are unavailable, how many remain? Give the number.",
