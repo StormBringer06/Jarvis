@@ -66,6 +66,11 @@ positioning defaults and exact text-replacement semantics. Native review failure
 carry typed expected/actual candidate differences. Replacement plans use fresh
 local task-ID choices; native membership/cycle checks still run before dispatch.
 
+Review may ground a discovered worksheet cell in a successful authorised range
+read of the same scope, path and original workbook bytes. This establishes that
+the cell was observed, not that it is the intended semantic target; the model
+critic and human approval remain fallible and separate.
+
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.
 `spreadsheet_tools.py` supplies bounded read-only XLSX metadata and cell previews;

@@ -284,6 +284,29 @@ class ProposalReviewTests(unittest.TestCase):
             validate_contract([check("cell_value", "Data", "A1", 17)], [REQUEST])
         validate_contract([check("cell_value", "Data", "B3", 17, "previous_1")], ["Do it", "Set B2:B4"])
 
+    def test_discovered_cell_requires_a_successful_matching_workbook_snapshot(self):
+        from spreadsheet_tools import create_spreadsheet_tools
+        registry = ToolRegistry()
+        reader = next(tool for tool in create_spreadsheet_tools(self.folder) if tool.name == "read_workbook_range")
+        registry.register(reader, Effect.PROJECT_READ, str(self.folder))
+        budget = Budget(max_models=12)
+        read = registry.call(reader.name, dict(relative_path="book.xlsx", sheet_name="Data", cell_range="B2:B2"), self.policy, budget)
+        self.assertEqual(read.status, "succeeded")
+        registry.register(create_workbook_edit_tools(self.project_id, self.session)[0], Effect.PROJECT_READ, str(self.folder))
+        model = ReviewModel(requirements=dict(checks=[check("cell_value", "Data", "B2", 17)]))
+        context = Context(model, self.policy, registry, budget, project=self.project, session_id=self.session)
+        registry.proposal_review = ProposalReviewer("Set the identified total to 17", context)
+        receipt = registry.call("propose_workbook_changes", workbook_args(), self.policy, budget)
+        self.assertEqual(receipt.status, "succeeded", receipt.content)
+        read.artifact["source_sha256"] = "stale snapshot"
+        registry.proposal_review = ProposalReviewer("Set the identified total to 17", context)
+        stale = registry.call("propose_workbook_changes", workbook_args(), self.policy, budget)
+        self.assertEqual(stale.status, "failed")
+        self.assertIn("not grounded", stale.content)
+        validate_contract([check("cell_value", "Data", "B2", 17)], ["Set the identified total to 17"], {("Data", "B2")})
+        with self.assertRaisesRegex(ValueError, "observed workbook"):
+            validate_contract([check("cell_value", "Data", "A1", 17)], ["Set the identified total to 17"], {("Data", "B2")})
+
     def test_oversized_candidate_is_not_silently_shortened_for_the_critic(self):
         from context_budget import ContextBudgetError
         from local_model import LocalAgentModel

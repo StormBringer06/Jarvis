@@ -23,3 +23,8 @@ Keep model inference local through Ollama and preserve the zero-paid-API goal.
 Jarvis is a general-purpose assistant. Read `docs/architecture.md` before changing
 the runtime. Add capabilities through the coordinator and permission-controlled
 registry, and distinguish tool execution evidence from model-answer correctness.
+
+Do not route requests, select workflows or infer permissions by matching user
+phrases. Use semantic interpretation and typed, evidence-based host checks.
+Tests must cover varied wording and legitimate discovered targets when adding
+constraints; never treat an observation as proof of the model's interpretation.
