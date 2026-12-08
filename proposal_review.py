@@ -33,6 +33,10 @@ CHECK = obj(dict(kind=dict(type="string", enum=["path", "cell_value", "cell_form
     sheet=string(31), cell=string(24), value=dict(type=["string", "number", "boolean", "null"], maxLength=2000,
         description="path: non-empty requested relative filename; cell_value: expected JSON value; cell_formula: =formula; cell_format: format code; cell_bold: boolean. Preservation checks: null.")))
 REQUIREMENTS = obj(dict(checks=dict(type="array", items=CHECK, maxItems=30)))
+TEXT_REPLACEMENT = obj(dict(kind=dict(const="text_replacement"),
+    source_id={**string(40), "description": "User-request ID containing both exact strings."},
+    old_text={**string(2000), "minLength": 1, "description": "Exact original text to replace, copied from the user request."},
+    new_text={**string(2000), "description": "Exact replacement text, copied from the user request. Empty means deletion."}))
 VERDICT = obj(dict(decision=dict(type="string", enum=["accept", "revise"]), feedback=string(1000)))
 
 
@@ -55,6 +59,11 @@ def validate_contract(checks, user_texts, observed_cells=()):
     for check in checks:
         if check["source_id"] not in sources:
             raise ValueError("Requirement source_id is not a supplied user-request ID")
+        if check["kind"] == "text_replacement":
+            old, new = check["old_text"], check["new_text"]
+            if not old or old not in sources[check["source_id"]] or new not in sources[check["source_id"]]:
+                raise ValueError("Replacement strings must be grounded in the supplied user request")
+            continue
         mentioned = set()
         for match in re.finditer(r"(?<![A-Za-z0-9_])([A-Za-z]{1,3}[1-9][0-9]*(?::[A-Za-z]{1,3}[1-9][0-9]*)?)(?![A-Za-z0-9_])", sources[check["source_id"]]):
             try:
@@ -89,6 +98,22 @@ def deterministic_differences(row, checks):
     failures = []
     allowed = {(check["sheet"], check["cell"].upper(), fields[check["kind"]]) for check in checks if check["kind"] in fields}
     for check in checks:
+        if check["kind"] == "text_replacement":
+            original = row["before_data"].decode("utf-8-sig")
+            proposed = row["after_data"].decode("utf-8-sig")
+            newline = "\r\n" if "\r\n" in original and "\n" not in original.replace("\r\n", "") else "\r" if "\r" in original and "\n" not in original else "\n"
+            normalise = lambda value: value.replace("\r\n", "\n").replace("\r", "\n").replace("\n", newline)
+            old, new = normalise(check["old_text"]), normalise(check["new_text"])
+            first = original.find(old)
+            unique = first >= 0 and original.find(old, first + 1) == -1
+            same_bom = row["before_data"].startswith(b"\xef\xbb\xbf") == row["after_data"].startswith(b"\xef\xbb\xbf")
+            ok = not workbook and unique and same_bom and proposed == original.replace(old, new, 1)
+            if not ok:
+                failures.append(dict(kind="text_replacement", path=row["relative_path"], sheet="", cell="",
+                    field="content", expected=dict(old_text=check["old_text"], new_text=check["new_text"], preserve_other_text=True),
+                    actual=dict(unique_original_match=unique, exact_result=ok), source_id=check["source_id"],
+                    origin="withheld_candidate", message="text_replacement: candidate does not perform the requested exact replacement while preserving other text"))
+            continue
         kind, sheet, cell, value = (check[key] for key in ("kind", "sheet", "cell", "value"))
         cell = cell.upper()
         detail = ""
@@ -212,6 +237,10 @@ class ProposalReviewer:
                  if workbook else ["path", "text_contains", "preserve_text"])
         schema["properties"]["checks"]["items"]["properties"]["kind"]["enum"] = kinds
         schema["properties"]["checks"]["items"]["properties"]["source_id"] = dict(type="string", enum=["current", *previous])
+        if not workbook:
+            replacement = deepcopy(TEXT_REPLACEMENT)
+            replacement["properties"]["source_id"] = dict(type="string", enum=["current", *previous])
+            schema["properties"]["checks"]["items"] = dict(anyOf=[schema["properties"]["checks"]["items"], replacement])
         if key not in self.contracts:
             result = self.call("proposal_requirements", schema,
                 "Extract explicit, mechanically checkable requirements from the original user request, without seeing a candidate. "
@@ -227,6 +256,9 @@ class ProposalReviewer:
                 "the replacement is the intended finished text. Use preserve_text only for text explicitly "
                 "required to remain unchanged. General preservation of surrounding text is reviewed in the candidate diff. "
                 "Choose only check kinds allowed by the schema for this artefact type. "
+                "For a single explicitly supplied exact text replacement with all other text preserved, return a text_replacement check with both "
+                "old_text and new_text copied from the user request. This checks the change and preservation. "
+                "Do not duplicate either string as text_contains or preserve_text unless independently requested. "
                 "Use cell_value for numeric/string/bool/null values, cell_formula for =formulas, cell_format for number formats. "
                 "For preserve_sheet use sheet; for preserve_other_cells allowed changes come from cell checks. "
                 "Cell checks use a single A1 cell address and exact sheet, expanding small explicitly specified ranges when useful. "

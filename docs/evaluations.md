@@ -178,3 +178,6 @@ tree cleanup and a comparison using interactive response-mode budgets.
 The [task failure investigation](task-failure-investigation.md) reproduces the
 text-review and delegated-answer failures and records an inconclusive matched
 comparison; these workflows remain unreliable with the installed model.
+
+The [typed replacement follow-up](typed-text-replacement.md) tests a structured
+old/new text requirement against actual candidate bytes and matched controls.

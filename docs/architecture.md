@@ -71,6 +71,10 @@ read of the same scope, path and original workbook bytes. This establishes that
 the cell was observed, not that it is the intended semantic target; the model
 critic and human approval remain fallible and separate.
 
+For a single explicit text replacement, [typed review](typed-text-replacement.md)
+can check the requested old/new strings against the actual candidate and retained
+surrounding content. Interpretation remains fallible and approval remains separate.
+
 `main.py` is the CLI. `coordinator.py` owns routing and capability handlers.
 `capabilities.py` owns registered tools, permissions, budgets, and receipts.
 `spreadsheet_tools.py` supplies bounded read-only XLSX metadata and cell previews;

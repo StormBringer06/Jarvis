@@ -161,8 +161,10 @@ class ProposalReviewTests(unittest.TestCase):
                 original_structured = model.structured_task
                 def inspect(stage, schema, *args, **kwargs):
                     if stage == "proposal_requirements":
-                        kinds = schema["properties"]["checks"]["items"]["properties"]["kind"]["enum"]
+                        variants = schema["properties"]["checks"]["items"]["anyOf"]
+                        kinds = variants[0]["properties"]["kind"]["enum"]
                         self.assertEqual(kinds, ["path", "text_contains", "preserve_text"])
+                        self.assertEqual(variants[1]["properties"]["kind"]["const"], "text_replacement")
                     return original_structured(stage, schema, *args, **kwargs)
                 model.structured_task = inspect
                 result = self.run_model(model, f"In meeting.txt replace '{old}' with '{new}', preserving other text.")
@@ -171,6 +173,37 @@ class ProposalReviewTests(unittest.TestCase):
                 review = result.reviews[0]
                 approve_edit(review.proposal_id, review.token, self.project_id, self.session)
                 self.assertEqual(path.read_text(encoding="utf-8"), original.replace(old, new))
+
+    def test_exact_replacement_check_uses_request_and_actual_candidate_bytes(self):
+        request = "Replace 'old' with 'new' in note.txt."
+        check_record = dict(kind="text_replacement", source_id="current", old_text="old", new_text="new")
+        validate_contract([check_record], [request])
+        before = b"Keep first\r\nold\r\nKeep last\r\n"
+        row = dict(relative_path="note.txt", before_data=before,
+            after_data=b"Keep first\r\nnew\r\nKeep last\r\n")
+        self.assertEqual(deterministic_differences(row, [check_record]), [])
+        row["after_data"] = b"Changed\r\nnew\r\nKeep last\r\n"
+        self.assertEqual(deterministic_differences(row, [check_record])[0]["kind"], "text_replacement")
+        row["after_data"] = b"\xef\xbb\xbfKeep first\r\nnew\r\nKeep last\r\n"
+        self.assertTrue(deterministic_differences(row, [check_record]))
+        row["before_data"] = b"old and old"
+        self.assertFalse(deterministic_differences(row, [check_record])[0]["actual"]["unique_original_match"])
+        with self.assertRaisesRegex(ValueError, "grounded"):
+            validate_contract([{**check_record, "new_text": "invented"}], [request])
+
+    def test_typed_replacement_still_requires_review_and_human_approval(self):
+        path = self.folder / "note.txt"
+        path.write_text("Before\nold\nAfter\n", encoding="utf-8")
+        requirement = dict(kind="text_replacement", source_id="current", old_text="old", new_text="new")
+        model = ReviewModel([action("propose_text_edit", dict(relative_path="note.txt", old_text="old", new_text="new"))],
+            dict(checks=[requirement]))
+        result = self.run_model(model, "Replace 'old' with 'new' in note.txt.")
+        self.assertEqual(result.status, "needs_approval", result.text)
+        self.assertEqual(path.read_text(encoding="utf-8"), "Before\nold\nAfter\n")
+        self.assertEqual([call[0] for call in model.calls], ["proposal_requirements", "proposal_review"])
+        review = result.reviews[0]
+        approve_edit(review.proposal_id, review.token, self.project_id, self.session)
+        self.assertEqual(path.read_text(encoding="utf-8"), "Before\nnew\nAfter\n")
 
     def test_followup_review_binds_the_saved_user_task_field(self):
         requirements = workbook_requirements()
