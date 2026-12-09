@@ -184,3 +184,6 @@ old/new text requirement against actual candidate bytes and matched controls.
 
 The [answer-fact role follow-up](answer-fact-roles.md) compares input/output
 interpretation with exact-reference and source-observation controls.
+
+The [planning feedback follow-up](plan-validation-feedback.md) examines an
+empty-tool plan and compares a narrower correction against the prior runtime.

@@ -336,7 +336,7 @@ class Delegation:
             if not set(task["tools"]).issubset(allowed) or task["tool"] and task["tool"] not in allowed:
                 raise ContractError("A child cannot broaden its parent's tool scope")
             if task["kind"] == "tool" and not task["tool"]:
-                raise ContractError("A tool worker needs a registered tool")
+                raise ContractError("A tool task needs a registered tool. If this work needs no tool because its inputs are already available, use kind=reason and tool=''; use kind=delegate for a child plan. Otherwise select an appropriate authorised tool.")
             if task["kind"] != "tool" and task["tool"]:
                 raise ContractError("Only tool workers may select a tool")
             if not set(task["depends_on"]).issubset(identifiers) or task["id"] in task["depends_on"]:

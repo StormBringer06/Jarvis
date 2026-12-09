@@ -255,6 +255,19 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual(result.tool_calls, 0)
         self.assertIn("Cyclic", result.plan["planning_issue"])
 
+    def test_empty_tool_feedback_allows_reasoning_over_supplied_data(self):
+        answer = goal("answer", "answer", "", False, ())
+        invalid = plan([answer], [task("answer", "tool", "", produces=["answer"])])
+        def corrected(stage, schema, instruction, request, references):
+            self.assertIn("kind=reason", request)
+            self.assertIn("appropriate authorised tool", request)
+            return dict(tasks=[task("answer", produces=["answer"])], clarification="")
+        result, model = self.run_model([invalid, corrected,
+            dict(status="result", text="REF-735", facts=[], source_observations=[])])
+        self.assertEqual(result.status, "answered", result.text)
+        self.assertEqual(result.tool_calls, 0)
+        self.assertEqual(result.model_calls, 3)
+
     def test_cancellation_retains_plan_and_prevents_later_dispatch(self):
         gate = SimpleNamespace(cancelled=False, can_request=lambda *args: True, progress=Mock())
         def cancel(*args):
